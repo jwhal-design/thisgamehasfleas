@@ -1,0 +1,2960 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>This Game Has Fleas</title>
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Patrick+Hand:wght@400&family=Gaegu:wght@400;700&display=swap');
+
+* { margin: 0; padding: 0; box-sizing: border-box; }
+
+body {
+  background: #f5e6c8;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  min-height: 100vh;
+  font-family: 'Patrick Hand', cursive;
+  overflow: hidden;
+  background-image: 
+    repeating-linear-gradient(0deg, transparent, transparent 29px, rgba(0,0,0,0.03) 29px, rgba(0,0,0,0.03) 30px),
+    repeating-linear-gradient(90deg, transparent, transparent 29px, rgba(0,0,0,0.03) 29px, rgba(0,0,0,0.03) 30px);
+}
+
+#gameContainer {
+  position: relative;
+  border: 4px solid #2a1a0a;
+  border-radius: 8px;
+  box-shadow: 
+    6px 6px 0px rgba(0,0,0,0.15),
+    inset 0 0 30px rgba(0,0,0,0.05);
+  background: #fff;
+  overflow: hidden;
+}
+
+canvas {
+  display: block;
+  image-rendering: pixelated;
+}
+
+#ui-overlay {
+  position: absolute;
+  top: 0; left: 0; right: 0;
+  padding: 8px 16px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-family: 'Gaegu', cursive;
+  font-weight: 700;
+  font-size: 20px;
+  color: #2a1a0a;
+  pointer-events: none;
+  text-shadow: 1px 1px 0 rgba(255,255,255,0.7);
+  z-index: 10;
+}
+
+.ui-item { 
+  background: rgba(255,255,255,0.85); 
+  padding: 2px 10px; 
+  border-radius: 6px;
+  border: 2px solid #2a1a0a;
+  box-shadow: 2px 2px 0 rgba(0,0,0,0.1);
+}
+
+#touchControls {
+  position: absolute;
+  bottom: 10px;
+  left: 0; right: 0;
+  display: none;
+  justify-content: space-between;
+  padding: 0 20px;
+  z-index: 20;
+  pointer-events: none;
+}
+
+.touch-btn {
+  width: 60px; height: 60px;
+  background: rgba(255,255,255,0.6);
+  border: 3px solid #2a1a0a;
+  border-radius: 50%;
+  font-size: 28px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: all;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: manipulation;
+}
+
+.dpad { display: flex; gap: 8px; pointer-events: all; }
+
+@media (pointer: coarse) {
+  #touchControls { display: flex; }
+}
+</style>
+</head>
+<body>
+
+<div id="gameContainer">
+  <canvas id="gameCanvas"></canvas>
+  <div id="ui-overlay">
+    <span class="ui-item" id="uiLives">♥♥♥</span>
+    <span class="ui-item" id="uiLevel">House</span>
+    <span class="ui-item" id="uiScore">Score: 0</span>
+  </div>
+  <div id="touchControls">
+    <div class="dpad">
+      <div class="touch-btn" id="btnLeft">◀</div>
+      <div class="touch-btn" id="btnRight">▶</div>
+    </div>
+    <div class="dpad">
+      <div class="touch-btn" id="btnJump">▲</div>
+      <div class="touch-btn" id="btnAttack">●</div>
+    </div>
+  </div>
+</div>
+
+<script>
+// ============================================================
+// THIS GAME HAS FLEAS - A Paper Craft Platformer
+// "Notes from the field... of fleas."
+// ============================================================
+
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+
+// Responsive sizing
+const BASE_W = 800, BASE_H = 500;
+canvas.width = BASE_W;
+canvas.height = BASE_H;
+
+const container = document.getElementById('gameContainer');
+function resize() {
+  const scale = Math.min(window.innerWidth / BASE_W, window.innerHeight / BASE_H, 1.5);
+  container.style.width = (BASE_W * scale) + 'px';
+  container.style.height = (BASE_H * scale) + 'px';
+  canvas.style.width = (BASE_W * scale) + 'px';
+  canvas.style.height = (BASE_H * scale) + 'px';
+}
+resize();
+window.addEventListener('resize', resize);
+
+// ============================================================
+// AUDIO ENGINE - Procedural chiptune music
+// ============================================================
+const AudioEngine = {
+  ctx: null,
+  masterGain: null,
+  musicGain: null,
+  sfxGain: null,
+  currentNotes: [],
+  musicInterval: null,
+  initialized: false,
+
+  init() {
+    if (this.initialized) {
+      if (this.ctx && this.ctx.state === 'suspended') this.ctx.resume();
+      return;
+    }
+    this.ctx = new (window.AudioContext || window.webkitAudioContext)();
+    this.masterGain = this.ctx.createGain();
+    this.masterGain.gain.value = 0.3;
+    this.masterGain.connect(this.ctx.destination);
+    this.musicGain = this.ctx.createGain();
+    this.musicGain.gain.value = 0.25;
+    this.musicGain.connect(this.masterGain);
+    this.sfxGain = this.ctx.createGain();
+    this.sfxGain.gain.value = 0.5;
+    this.sfxGain.connect(this.masterGain);
+    this.initialized = true;
+  },
+
+  playNote(freq, duration, type = 'square', dest = null) {
+    if (!this.ctx) return;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = type;
+    osc.frequency.value = freq;
+    gain.gain.setValueAtTime(0.3, this.ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, this.ctx.currentTime + duration);
+    osc.connect(gain);
+    gain.connect(dest || this.musicGain);
+    osc.start();
+    osc.stop(this.ctx.currentTime + duration);
+  },
+
+  playSFX(name) {
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime;
+    switch(name) {
+      case 'jump': {
+        const o = this.ctx.createOscillator();
+        const g = this.ctx.createGain();
+        o.type = 'square';
+        o.frequency.setValueAtTime(250, t);
+        o.frequency.exponentialRampToValueAtTime(600, t + 0.15);
+        g.gain.setValueAtTime(0.2, t);
+        g.gain.exponentialRampToValueAtTime(0.001, t + 0.15);
+        o.connect(g); g.connect(this.sfxGain);
+        o.start(t); o.stop(t + 0.15);
+        break;
+      }
+      case 'stomp': {
+        const o = this.ctx.createOscillator();
+        const g = this.ctx.createGain();
+        o.type = 'sawtooth';
+        o.frequency.setValueAtTime(400, t);
+        o.frequency.exponentialRampToValueAtTime(80, t + 0.2);
+        g.gain.setValueAtTime(0.3, t);
+        g.gain.exponentialRampToValueAtTime(0.001, t + 0.2);
+        o.connect(g); g.connect(this.sfxGain);
+        o.start(t); o.stop(t + 0.2);
+        break;
+      }
+      case 'powerup': {
+        [523, 659, 784, 1047].forEach((f, i) => {
+          this.playNote(f, 0.15, 'square', this.sfxGain);
+          setTimeout(() => this.playNote(f, 0.15, 'square', this.sfxGain), i * 80);
+        });
+        break;
+      }
+      case 'hurt': {
+        const o = this.ctx.createOscillator();
+        const g = this.ctx.createGain();
+        o.type = 'sawtooth';
+        o.frequency.setValueAtTime(200, t);
+        o.frequency.exponentialRampToValueAtTime(50, t + 0.3);
+        g.gain.setValueAtTime(0.3, t);
+        g.gain.exponentialRampToValueAtTime(0.001, t + 0.3);
+        o.connect(g); g.connect(this.sfxGain);
+        o.start(t); o.stop(t + 0.3);
+        break;
+      }
+      case 'coin': {
+        this.playNote(988, 0.08, 'square', this.sfxGain);
+        setTimeout(() => this.playNote(1319, 0.15, 'square', this.sfxGain), 60);
+        break;
+      }
+      case 'bark': {
+        const o = this.ctx.createOscillator();
+        const g = this.ctx.createGain();
+        o.type = 'sawtooth';
+        o.frequency.setValueAtTime(300, t);
+        o.frequency.exponentialRampToValueAtTime(450, t + 0.05);
+        o.frequency.exponentialRampToValueAtTime(250, t + 0.12);
+        g.gain.setValueAtTime(0.25, t);
+        g.gain.exponentialRampToValueAtTime(0.001, t + 0.15);
+        o.connect(g); g.connect(this.sfxGain);
+        o.start(t); o.stop(t + 0.15);
+        break;
+      }
+      case 'lever': {
+        const o = this.ctx.createOscillator();
+        const g = this.ctx.createGain();
+        o.type = 'triangle';
+        o.frequency.setValueAtTime(150, t);
+        o.frequency.linearRampToValueAtTime(80, t + 0.5);
+        g.gain.setValueAtTime(0.3, t);
+        g.gain.exponentialRampToValueAtTime(0.001, t + 0.5);
+        o.connect(g); g.connect(this.sfxGain);
+        o.start(t); o.stop(t + 0.5);
+        break;
+      }
+      case 'victory': {
+        const notes = [523, 587, 659, 784, 880, 1047];
+        notes.forEach((f, i) => {
+          setTimeout(() => this.playNote(f, 0.3, 'square', this.sfxGain), i * 120);
+        });
+        break;
+      }
+      case 'boss_hit': {
+        const o = this.ctx.createOscillator();
+        const g = this.ctx.createGain();
+        o.type = 'square';
+        o.frequency.setValueAtTime(120, t);
+        o.frequency.linearRampToValueAtTime(60, t + 0.4);
+        g.gain.setValueAtTime(0.3, t);
+        g.gain.exponentialRampToValueAtTime(0.001, t + 0.4);
+        o.connect(g); g.connect(this.sfxGain);
+        o.start(t); o.stop(t + 0.4);
+        break;
+      }
+      case 'gameover': {
+        const notes = [392, 349, 330, 262];
+        notes.forEach((f, i) => {
+          setTimeout(() => this.playNote(f, 0.4, 'triangle', this.sfxGain), i * 200);
+        });
+        break;
+      }
+    }
+  },
+
+  // Music patterns per level
+  levelMusic: {
+    house: {
+      bpm: 130,
+      key: [262, 294, 330, 349, 392, 440, 494], // C major
+      bassPattern: [0, 0, 4, 4, 3, 3, 4, 4],
+      melodyPatterns: [
+        [0, 2, 4, 2, 5, 4, 2, -1],
+        [4, 5, 6, 5, 4, 2, 0, -1],
+        [2, 4, 5, 4, 2, 0, 2, 4],
+        [5, 4, 2, 4, 5, 6, 5, -1],
+      ]
+    },
+    yard: {
+      bpm: 145,
+      key: [294, 330, 370, 392, 440, 494, 554], // D major
+      bassPattern: [0, 0, 3, 3, 4, 4, 2, 2],
+      melodyPatterns: [
+        [4, 5, 6, 4, 2, 0, 2, 4],
+        [6, 5, 4, 2, 4, 5, 6, -1],
+        [0, 2, 4, 6, 5, 4, 2, 0],
+        [2, 4, 2, 0, 2, 4, 5, 4],
+      ]
+    },
+    vet: {
+      bpm: 120,
+      key: [220, 247, 262, 294, 330, 349, 392], // A minor
+      bassPattern: [0, 0, 2, 2, 3, 3, 2, 0],
+      melodyPatterns: [
+        [4, 3, 2, 0, 2, 3, 4, -1],
+        [0, 2, 4, 6, 5, 4, 2, 0],
+        [6, 5, 4, 3, 2, 3, 4, 5],
+        [2, 0, 2, 4, 3, 2, 0, -1],
+      ]
+    },
+    boss: {
+      bpm: 160,
+      key: [196, 220, 233, 262, 294, 311, 349], // G minor
+      bassPattern: [0, 3, 0, 3, 0, 5, 3, 0],
+      melodyPatterns: [
+        [0, 3, 5, 3, 0, 5, 3, 0],
+        [5, 6, 5, 3, 5, 6, 5, 3],
+        [0, 0, 3, 3, 5, 5, 6, 5],
+        [3, 5, 6, 5, 3, 0, 3, 5],
+      ]
+    }
+  },
+
+  currentBeat: 0,
+  currentPattern: 0,
+  patternCounter: 0,
+
+  startMusic(levelName) {
+    this.stopMusic();
+    if (!this.ctx) return;
+    const music = this.levelMusic[levelName];
+    if (!music) return;
+    this.currentBeat = 0;
+    this.currentPattern = 0;
+    this.patternCounter = 0;
+    const beatTime = 60000 / music.bpm;
+    
+    this.musicInterval = setInterval(() => {
+      const melody = music.melodyPatterns[this.currentPattern];
+      const bassIdx = music.bassPattern[this.currentBeat % music.bassPattern.length];
+      const melIdx = melody[this.currentBeat % melody.length];
+      
+      // Bass
+      this.playNote(music.key[bassIdx] / 2, beatTime / 1000 * 0.8, 'triangle');
+      
+      // Melody
+      if (melIdx >= 0) {
+        this.playNote(music.key[melIdx] * 2, beatTime / 1000 * 0.6, 'square');
+      }
+      
+      // Occasional harmony
+      if (this.currentBeat % 4 === 0 && melIdx >= 0) {
+        const harmIdx = (melIdx + 2) % music.key.length;
+        this.playNote(music.key[harmIdx] * 2, beatTime / 1000 * 0.4, 'triangle');
+      }
+      
+      // Percussion-like noise on beats
+      if (this.currentBeat % 2 === 0) {
+        const n = this.ctx.createBufferSource();
+        const buf = this.ctx.createBuffer(1, this.ctx.sampleRate * 0.05, this.ctx.sampleRate);
+        const data = buf.getChannelData(0);
+        for (let i = 0; i < data.length; i++) data[i] = (Math.random() * 2 - 1) * 0.15;
+        n.buffer = buf;
+        const g = this.ctx.createGain();
+        g.gain.setValueAtTime(0.1, this.ctx.currentTime);
+        g.gain.exponentialRampToValueAtTime(0.001, this.ctx.currentTime + 0.05);
+        n.connect(g); g.connect(this.musicGain);
+        n.start();
+      }
+      
+      this.currentBeat++;
+      if (this.currentBeat >= 8) {
+        this.currentBeat = 0;
+        this.patternCounter++;
+        if (this.patternCounter >= 2) {
+          this.patternCounter = 0;
+          this.currentPattern = (this.currentPattern + 1) % music.melodyPatterns.length;
+        }
+      }
+    }, beatTime);
+  },
+
+  stopMusic() {
+    if (this.musicInterval) {
+      clearInterval(this.musicInterval);
+      this.musicInterval = null;
+    }
+  }
+};
+
+// ============================================================
+// DRAWING HELPERS - Paper Craft Style
+// ============================================================
+const Draw = {
+  // Wobbly line effect for paper craft feel
+  paperRect(x, y, w, h, fillColor, strokeColor = '#2a1a0a', lineWidth = 2) {
+    ctx.save();
+    ctx.fillStyle = fillColor;
+    ctx.strokeStyle = strokeColor;
+    ctx.lineWidth = lineWidth;
+    ctx.lineJoin = 'round';
+    
+    // Slightly wobbly rectangle
+    ctx.beginPath();
+    const wo = 1.2; // wobble amount
+    ctx.moveTo(x + Math.random()*wo, y + Math.random()*wo);
+    ctx.lineTo(x + w + Math.random()*wo, y + Math.random()*wo);
+    ctx.lineTo(x + w + Math.random()*wo, y + h + Math.random()*wo);
+    ctx.lineTo(x + Math.random()*wo, y + h + Math.random()*wo);
+    ctx.closePath();
+    ctx.fill();
+    if (strokeColor) ctx.stroke();
+    ctx.restore();
+  },
+
+  // Paper texture overlay
+  paperTexture(x, y, w, h) {
+    ctx.save();
+    ctx.globalAlpha = 0.04;
+    for (let i = 0; i < 15; i++) {
+      ctx.fillStyle = Math.random() > 0.5 ? '#000' : '#fff';
+      const rx = x + Math.random() * w;
+      const ry = y + Math.random() * h;
+      ctx.fillRect(rx, ry, Math.random() * 3, Math.random() * 3);
+    }
+    ctx.globalAlpha = 1;
+    ctx.restore();
+  },
+
+  // Draw the dog character
+  dog(x, y, w, h, facing, frame, powerup) {
+    ctx.save();
+    const cx = x + w/2, cy = y + h/2;
+    if (facing < 0) {
+      ctx.translate(cx, 0);
+      ctx.scale(-1, 1);
+      ctx.translate(-cx, 0);
+    }
+    
+    // Glow for invincibility
+    if (powerup === 'bone') {
+      ctx.shadowColor = '#FFD700';
+      ctx.shadowBlur = 12;
+    }
+
+    // Body
+    const bodyColor = powerup === 'bone' ? '#FFD700' : '#c68c4e';
+    this.paperRect(x + 4, y + h * 0.3, w - 8, h * 0.5, bodyColor);
+    
+    // Head
+    this.paperRect(x + w * 0.5, y + 2, w * 0.45, h * 0.4, bodyColor);
+    
+    // Ear
+    this.paperRect(x + w * 0.8, y - 3, 6, 10, '#8B5E3C');
+    
+    // Eye
+    ctx.fillStyle = '#2a1a0a';
+    ctx.beginPath();
+    ctx.arc(x + w * 0.78, y + h * 0.2, 2.5, 0, Math.PI * 2);
+    ctx.fill();
+    // Eye shine
+    ctx.fillStyle = '#fff';
+    ctx.beginPath();
+    ctx.arc(x + w * 0.79, y + h * 0.18, 1, 0, Math.PI * 2);
+    ctx.fill();
+    
+    // Nose
+    ctx.fillStyle = '#1a0a00';
+    ctx.beginPath();
+    ctx.arc(x + w * 0.95, y + h * 0.28, 2, 0, Math.PI * 2);
+    ctx.fill();
+    
+    // Tail (wagging based on frame)
+    const tailWag = Math.sin(frame * 0.3) * 0.4;
+    ctx.save();
+    ctx.translate(x + 2, y + h * 0.3);
+    ctx.rotate(tailWag - 0.5);
+    this.paperRect(-2, -10, 4, 12, bodyColor);
+    ctx.restore();
+    
+    // Legs (animated)
+    const legFrame = Math.sin(frame * 0.4) * 3;
+    this.paperRect(x + 8, y + h * 0.75, 6, h * 0.25 + legFrame, '#8B5E3C');
+    this.paperRect(x + w - 14, y + h * 0.75, 6, h * 0.25 - legFrame, '#8B5E3C');
+
+    // Mouth when has ball powerup
+    if (powerup === 'ball') {
+      ctx.fillStyle = '#55aa33';
+      ctx.beginPath();
+      ctx.arc(x + w * 0.95, y + h * 0.35, 4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#2a1a0a';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+    }
+
+    ctx.restore();
+  },
+
+  // Glub the Fish - fish in a water bubble
+  fish(x, y, w, h, facing, frame, powerup) {
+    ctx.save();
+    const cx2 = x + w/2;
+    if (facing < 0) { ctx.translate(cx2, 0); ctx.scale(-1, 1); ctx.translate(-cx2, 0); }
+    if (powerup === 'bone') { ctx.shadowColor = '#FFD700'; ctx.shadowBlur = 12; }
+    const col = powerup === 'bone' ? '#FFD700' : '#4499dd';
+    const bob = Math.sin(frame * 0.15) * 2;
+    // Water bubble
+    ctx.fillStyle = 'rgba(150,210,255,0.25)';
+    ctx.strokeStyle = 'rgba(100,160,255,0.4)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.arc(x+w/2, y+h/2, w*0.48, 0, Math.PI*2); ctx.fill(); ctx.stroke();
+    // Bubble shine
+    ctx.fillStyle = 'rgba(255,255,255,0.3)';
+    ctx.beginPath(); ctx.arc(x+w*0.35, y+h*0.3, 4, 0, Math.PI*2); ctx.fill();
+    // Body
+    ctx.fillStyle = col; ctx.strokeStyle = '#2a1a0a'; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.ellipse(x+w/2, y+h*0.45+bob, w*0.28, h*0.2, 0, 0, Math.PI*2);
+    ctx.fill(); ctx.stroke();
+    // Tail fin
+    ctx.beginPath(); ctx.moveTo(x+w*0.22, y+h*0.45+bob);
+    ctx.lineTo(x+w*0.05, y+h*0.25+bob+Math.sin(frame*0.3)*3);
+    ctx.lineTo(x+w*0.05, y+h*0.65+bob-Math.sin(frame*0.3)*3);
+    ctx.closePath(); ctx.fill(); ctx.stroke();
+    // Top fin
+    ctx.beginPath(); ctx.moveTo(x+w*0.45, y+h*0.3+bob);
+    ctx.lineTo(x+w*0.55, y+h*0.15+bob); ctx.lineTo(x+w*0.65, y+h*0.3+bob);
+    ctx.closePath(); ctx.fill(); ctx.stroke();
+    // Eye
+    ctx.fillStyle = '#fff';
+    ctx.beginPath(); ctx.arc(x+w*0.65, y+h*0.4+bob, 4, 0, Math.PI*2); ctx.fill();
+    ctx.strokeStyle = '#2a1a0a'; ctx.lineWidth = 1; ctx.stroke();
+    ctx.fillStyle = '#111';
+    ctx.beginPath(); ctx.arc(x+w*0.67, y+h*0.4+bob, 2, 0, Math.PI*2); ctx.fill();
+    // Mouth
+    ctx.strokeStyle = '#2266aa'; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.arc(x+w*0.78, y+h*0.48+bob, 2, -0.5, 0.5); ctx.stroke();
+    // Ball in mouth
+    if (powerup === 'ball') {
+      ctx.fillStyle = '#55aa33';
+      ctx.beginPath(); ctx.arc(x+w*0.82, y+h*0.47+bob, 3, 0, Math.PI*2); ctx.fill();
+      ctx.strokeStyle = '#2a1a0a'; ctx.lineWidth = 1; ctx.stroke();
+    }
+    // Tiny bubbles
+    ctx.fillStyle = 'rgba(200,230,255,0.6)';
+    ctx.beginPath(); ctx.arc(x+w*0.8, y+h*0.25+Math.sin(frame*0.1)*3, 2, 0, Math.PI*2); ctx.fill();
+    ctx.beginPath(); ctx.arc(x+w*0.7, y+h*0.18+Math.cos(frame*0.12)*2, 1.5, 0, Math.PI*2); ctx.fill();
+    ctx.restore();
+  },
+
+  // Benny the Gerbil - round chubby gerbil
+  gerbil(x, y, w, h, facing, frame, powerup) {
+    ctx.save();
+    const cx2 = x + w/2;
+    if (facing < 0) { ctx.translate(cx2, 0); ctx.scale(-1, 1); ctx.translate(-cx2, 0); }
+    if (powerup === 'bone') { ctx.shadowColor = '#FFD700'; ctx.shadowBlur = 12; }
+    const col = powerup === 'bone' ? '#FFD700' : '#ddaa66';
+    const dk = powerup === 'bone' ? '#cc9900' : '#aa7733';
+    // Body (round, chubby)
+    ctx.fillStyle = col; ctx.strokeStyle = '#2a1a0a'; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.ellipse(x+w*0.45, y+h*0.55, w*0.3, h*0.28, 0, 0, Math.PI*2);
+    ctx.fill(); ctx.stroke();
+    // Head (big relative to body)
+    ctx.beginPath(); ctx.arc(x+w*0.65, y+h*0.3, w*0.22, 0, Math.PI*2);
+    ctx.fill(); ctx.stroke();
+    // Chubby cheeks
+    ctx.fillStyle = '#ffcc88';
+    ctx.beginPath(); ctx.arc(x+w*0.75, y+h*0.35, 4, 0, Math.PI*2); ctx.fill();
+    // Big round ears
+    ctx.fillStyle = col; ctx.strokeStyle = '#2a1a0a';
+    ctx.beginPath(); ctx.arc(x+w*0.52, y+h*0.12, 6, 0, Math.PI*2); ctx.fill(); ctx.stroke();
+    ctx.beginPath(); ctx.arc(x+w*0.76, y+h*0.12, 6, 0, Math.PI*2); ctx.fill(); ctx.stroke();
+    // Inner ear
+    ctx.fillStyle = '#ffbbaa';
+    ctx.beginPath(); ctx.arc(x+w*0.52, y+h*0.12, 3, 0, Math.PI*2); ctx.fill();
+    ctx.beginPath(); ctx.arc(x+w*0.76, y+h*0.12, 3, 0, Math.PI*2); ctx.fill();
+    // Eyes (big, cute)
+    ctx.fillStyle = '#111';
+    ctx.beginPath(); ctx.arc(x+w*0.58, y+h*0.27, 3, 0, Math.PI*2); ctx.fill();
+    ctx.beginPath(); ctx.arc(x+w*0.72, y+h*0.27, 3, 0, Math.PI*2); ctx.fill();
+    ctx.fillStyle = '#fff';
+    ctx.beginPath(); ctx.arc(x+w*0.59, y+h*0.25, 1.2, 0, Math.PI*2); ctx.fill();
+    ctx.beginPath(); ctx.arc(x+w*0.73, y+h*0.25, 1.2, 0, Math.PI*2); ctx.fill();
+    // Pink nose
+    ctx.fillStyle = '#ff9999';
+    ctx.beginPath(); ctx.arc(x+w*0.8, y+h*0.33, 2, 0, Math.PI*2); ctx.fill();
+    // Whiskers
+    ctx.strokeStyle = '#999'; ctx.lineWidth = 0.5;
+    ctx.beginPath(); ctx.moveTo(x+w*0.82, y+h*0.32); ctx.lineTo(x+w*0.98, y+h*0.28); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(x+w*0.82, y+h*0.35); ctx.lineTo(x+w*0.98, y+h*0.37); ctx.stroke();
+    // Long curly tail
+    ctx.strokeStyle = dk; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(x+w*0.15, y+h*0.55);
+    ctx.bezierCurveTo(x-5, y+h*0.4+Math.sin(frame*0.2)*4, x-8, y+h*0.65, x+2, y+h*0.7);
+    ctx.stroke();
+    // Tiny legs
+    const lf = Math.sin(frame*0.4)*3;
+    this.paperRect(x+w*0.28, y+h*0.75, 6, h*0.25+lf, dk);
+    this.paperRect(x+w*0.55, y+h*0.75, 6, h*0.25-lf, dk);
+    // Ball
+    if (powerup === 'ball') {
+      ctx.fillStyle = '#55aa33';
+      ctx.beginPath(); ctx.arc(x+w*0.88, y+h*0.38, 3, 0, Math.PI*2); ctx.fill();
+      ctx.strokeStyle = '#2a1a0a'; ctx.lineWidth = 1; ctx.stroke();
+    }
+    ctx.restore();
+  },
+
+  // Jones the Cat - sleek black cat
+  jonescat(x, y, w, h, facing, frame, powerup) {
+    ctx.save();
+    const cx2 = x + w/2;
+    if (facing < 0) { ctx.translate(cx2, 0); ctx.scale(-1, 1); ctx.translate(-cx2, 0); }
+    if (powerup === 'bone') { ctx.shadowColor = '#FFD700'; ctx.shadowBlur = 12; }
+    const col = powerup === 'bone' ? '#FFD700' : '#555555';
+    const dk = powerup === 'bone' ? '#cc9900' : '#333333';
+    // Sleek body
+    ctx.fillStyle = col; ctx.strokeStyle = '#2a1a0a'; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.ellipse(x+w*0.42, y+h*0.55, w*0.3, h*0.2, -0.1, 0, Math.PI*2);
+    ctx.fill(); ctx.stroke();
+    // Head
+    ctx.beginPath(); ctx.arc(x+w*0.7, y+h*0.28, w*0.18, 0, Math.PI*2);
+    ctx.fill(); ctx.stroke();
+    // Pointy ears
+    ctx.fillStyle = col;
+    ctx.beginPath();
+    ctx.moveTo(x+w*0.6, y+h*0.18); ctx.lineTo(x+w*0.56, y-2); ctx.lineTo(x+w*0.66, y+h*0.14);
+    ctx.closePath(); ctx.fill(); ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(x+w*0.78, y+h*0.14); ctx.lineTo(x+w*0.84, y-2); ctx.lineTo(x+w*0.86, y+h*0.16);
+    ctx.closePath(); ctx.fill(); ctx.stroke();
+    // Inner ears
+    ctx.fillStyle = '#997788';
+    ctx.beginPath(); ctx.moveTo(x+w*0.61, y+h*0.17); ctx.lineTo(x+w*0.58, y+h*0.04); ctx.lineTo(x+w*0.65, y+h*0.14); ctx.fill();
+    ctx.beginPath(); ctx.moveTo(x+w*0.79, y+h*0.14); ctx.lineTo(x+w*0.83, y+h*0.02); ctx.lineTo(x+w*0.85, y+h*0.15); ctx.fill();
+    // Eyes (green, glowing)
+    ctx.fillStyle = '#44ee44';
+    ctx.beginPath(); ctx.ellipse(x+w*0.64, y+h*0.26, 3.5, 3, 0, 0, Math.PI*2); ctx.fill();
+    ctx.beginPath(); ctx.ellipse(x+w*0.78, y+h*0.26, 3.5, 3, 0, 0, Math.PI*2); ctx.fill();
+    // Slit pupils
+    ctx.fillStyle = '#111';
+    ctx.fillRect(x+w*0.635, y+h*0.22, 1.5, 7);
+    ctx.fillRect(x+w*0.775, y+h*0.22, 1.5, 7);
+    // Nose
+    ctx.fillStyle = '#888';
+    ctx.beginPath(); ctx.moveTo(x+w*0.84, y+h*0.32);
+    ctx.lineTo(x+w*0.82, y+h*0.35); ctx.lineTo(x+w*0.86, y+h*0.35); ctx.fill();
+    // Sly smile
+    ctx.strokeStyle = '#444'; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.arc(x+w*0.82, y+h*0.37, 3, 0.1, Math.PI-0.1); ctx.stroke();
+    // Elegant tail (curls up)
+    ctx.strokeStyle = col; ctx.lineWidth = 4;
+    ctx.beginPath(); ctx.moveTo(x+w*0.12, y+h*0.5);
+    ctx.bezierCurveTo(x-8, y+h*0.2, x-12, y-5+Math.sin(frame*0.15)*8, x+w*0.05, y+h*0.05);
+    ctx.stroke();
+    ctx.strokeStyle = '#2a1a0a'; ctx.lineWidth = 1; ctx.stroke();
+    // Legs (slender)
+    const lf = Math.sin(frame*0.4)*3;
+    this.paperRect(x+w*0.25, y+h*0.7, 5, h*0.3+lf, dk);
+    this.paperRect(x+w*0.52, y+h*0.7, 5, h*0.3-lf, dk);
+    // Paws
+    ctx.fillStyle = dk;
+    ctx.beginPath(); ctx.ellipse(x+w*0.27, y+h*0.98+lf, 4, 2, 0, 0, Math.PI*2); ctx.fill();
+    ctx.beginPath(); ctx.ellipse(x+w*0.54, y+h*0.98-lf, 4, 2, 0, 0, Math.PI*2); ctx.fill();
+    // Ball
+    if (powerup === 'ball') {
+      ctx.fillStyle = '#55aa33';
+      ctx.beginPath(); ctx.arc(x+w*0.9, y+h*0.35, 3, 0, Math.PI*2); ctx.fill();
+      ctx.strokeStyle = '#2a1a0a'; ctx.lineWidth = 1; ctx.stroke();
+    }
+    ctx.restore();
+  },
+
+  // Character dispatcher - draws the selected character
+  drawChar(x, y, w, h, facing, frame, powerup) {
+    const charId = game.selectedChar || 'dog';
+    if (charId === 'glub') this.fish(x, y, w, h, facing, frame, powerup);
+    else if (charId === 'benny') this.gerbil(x, y, w, h, facing, frame, powerup);
+    else if (charId === 'jones') this.jonescat(x, y, w, h, facing, frame, powerup);
+    else this.dog(x, y, w, h, facing, frame, powerup);
+  },
+
+  // Robot vacuum enemy
+  vacuum(x, y, w, h, variant, frame, hp) {
+    ctx.save();
+    
+    const colors = { basic: '#888', fast: '#cc4444', shield: '#4488cc' };
+    const color = colors[variant] || '#888';
+    
+    // Body (disc shape drawn as oval)
+    ctx.fillStyle = color;
+    ctx.strokeStyle = '#2a1a0a';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.ellipse(x + w/2, y + h * 0.6, w/2, h * 0.35, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    
+    // Evil eye
+    const eyeX = x + w/2 + Math.sin(frame * 0.1) * 3;
+    ctx.fillStyle = '#ff0000';
+    ctx.beginPath();
+    ctx.arc(eyeX, y + h * 0.45, 4, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#2a1a0a';
+    ctx.beginPath();
+    ctx.arc(eyeX, y + h * 0.45, 2, 0, Math.PI * 2);
+    ctx.fill();
+    
+    // Shield variant glow
+    if (variant === 'shield' && hp > 1) {
+      ctx.strokeStyle = 'rgba(68,136,204,0.5)';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.ellipse(x + w/2, y + h * 0.6, w/2 + 4, h * 0.35 + 4, 0, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    
+    // Dust particles
+    ctx.globalAlpha = 0.3;
+    for (let i = 0; i < 3; i++) {
+      const px = x + Math.random() * w;
+      const py = y + h * 0.8 + Math.random() * 5;
+      ctx.fillStyle = '#aaa';
+      ctx.fillRect(px, py, 2, 2);
+    }
+    ctx.globalAlpha = 1;
+    
+    ctx.restore();
+  },
+
+  // Lawnmower enemy (yard level)
+  lawnmower(x, y, w, h, variant, frame, hp) {
+    ctx.save();
+    
+    const colors = { basic: '#44aa44', fast: '#cc4444', shield: '#4488cc' };
+    const color = colors[variant] || '#44aa44';
+    
+    // Body (boxy)
+    this.paperRect(x + 2, y + h * 0.2, w - 4, h * 0.55, color, '#2a1a0a', 2);
+    
+    // Handle (sticking up at angle)
+    ctx.strokeStyle = '#666';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(x + w * 0.3, y + h * 0.25);
+    ctx.lineTo(x + w * 0.1, y - 5);
+    ctx.stroke();
+    // Handle grip
+    ctx.fillStyle = '#333';
+    ctx.fillRect(x + w * 0.05, y - 8, 8, 6);
+    
+    // Wheels
+    ctx.fillStyle = '#333';
+    ctx.strokeStyle = '#2a1a0a';
+    ctx.lineWidth = 1.5;
+    // Front wheels
+    ctx.beginPath();
+    ctx.arc(x + 6, y + h * 0.85, 4, 0, Math.PI * 2);
+    ctx.fill(); ctx.stroke();
+    // Back wheels
+    ctx.beginPath();
+    ctx.arc(x + w - 6, y + h * 0.85, 4, 0, Math.PI * 2);
+    ctx.fill(); ctx.stroke();
+    
+    // Spinning blade underneath (visible as line)
+    ctx.strokeStyle = '#aaa';
+    ctx.lineWidth = 2;
+    const bladeAngle = frame * 0.5;
+    ctx.beginPath();
+    ctx.moveTo(x + w/2 + Math.cos(bladeAngle) * 10, y + h * 0.9);
+    ctx.lineTo(x + w/2 - Math.cos(bladeAngle) * 10, y + h * 0.9);
+    ctx.stroke();
+    
+    // Evil eye
+    ctx.fillStyle = '#ff0000';
+    ctx.beginPath();
+    ctx.arc(x + w * 0.65, y + h * 0.35, 4, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#2a1a0a';
+    ctx.beginPath();
+    ctx.arc(x + w * 0.65, y + h * 0.35, 2, 0, Math.PI * 2);
+    ctx.fill();
+    
+    // Grass particles shooting out
+    ctx.globalAlpha = 0.4;
+    for (let i = 0; i < 4; i++) {
+      ctx.fillStyle = '#66bb44';
+      const gx = x + w * 0.5 + (Math.random() - 0.5) * w;
+      const gy = y + h * 0.85 - Math.random() * 8;
+      ctx.fillRect(gx, gy, 2, 3);
+    }
+    ctx.globalAlpha = 1;
+    
+    // Shield glow
+    if (variant === 'shield' && hp > 1) {
+      ctx.strokeStyle = 'rgba(68,136,204,0.5)';
+      ctx.lineWidth = 3;
+      ctx.strokeRect(x - 2, y + h * 0.15, w + 4, h * 0.7);
+    }
+    
+    ctx.restore();
+  },
+
+  // Rabbit enemy (vet level - TPHF nod)
+  rabbit(x, y, w, h, variant, frame, hp) {
+    ctx.save();
+    const colors = { basic: '#e8ddd0', fast: '#ddaaaa', shield: '#aabbdd' };
+    const col = colors[variant] || '#e8ddd0';
+    const bounce = Math.abs(Math.sin(frame * 0.15)) * 3;
+    ctx.fillStyle = col; ctx.strokeStyle = '#2a1a0a'; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.ellipse(x+w/2, y+h*0.55-bounce, w*0.4, h*0.3, 0, 0, Math.PI*2);
+    ctx.fill(); ctx.stroke();
+    ctx.beginPath(); ctx.arc(x+w*0.65, y+h*0.25-bounce, w*0.2, 0, Math.PI*2);
+    ctx.fill(); ctx.stroke();
+    // Long ears
+    ctx.beginPath(); ctx.ellipse(x+w*0.55, y-2-bounce, 3, 10, -0.2, 0, Math.PI*2); ctx.fill(); ctx.stroke();
+    ctx.beginPath(); ctx.ellipse(x+w*0.72, y-2-bounce, 3, 10, 0.2, 0, Math.PI*2); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = '#ffbbbb';
+    ctx.beginPath(); ctx.ellipse(x+w*0.55, y-1-bounce, 1.5, 6, -0.2, 0, Math.PI*2); ctx.fill();
+    ctx.beginPath(); ctx.ellipse(x+w*0.72, y-1-bounce, 1.5, 6, 0.2, 0, Math.PI*2); ctx.fill();
+    // Red eyes
+    ctx.fillStyle = '#ff3333';
+    ctx.beginPath(); ctx.arc(x+w*0.6, y+h*0.22-bounce, 2.5, 0, Math.PI*2); ctx.fill();
+    ctx.beginPath(); ctx.arc(x+w*0.72, y+h*0.22-bounce, 2.5, 0, Math.PI*2); ctx.fill();
+    // Cotton tail
+    ctx.fillStyle = '#fff';
+    ctx.beginPath(); ctx.arc(x+w*0.15, y+h*0.5-bounce, 4, 0, Math.PI*2); ctx.fill();
+    if (variant === 'shield' && hp > 1) {
+      ctx.strokeStyle = 'rgba(100,130,200,0.5)'; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.ellipse(x+w/2, y+h*0.5-bounce, w/2+3, h*0.4+3, 0, 0, Math.PI*2); ctx.stroke();
+    }
+    ctx.restore();
+  },
+
+  // Boss drawing
+  boss(x, y, w, h, type, frame, hp, maxHp) {
+    ctx.save();
+    
+    if (type === 'house_cat') {
+      // House Cat boss - arched back, angry
+      const shake = Math.sin(frame * 0.15) * (hp < maxHp / 2 ? 3 : 1);
+      
+      // Body
+      ctx.fillStyle = '#ff8844';
+      ctx.strokeStyle = '#2a1a0a';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.ellipse(x + w/2 + shake, y + h * 0.55, w * 0.38, h * 0.28, 0, 0, Math.PI * 2);
+      ctx.fill(); ctx.stroke();
+      
+      // Arched back (angry cat pose)
+      ctx.beginPath();
+      ctx.moveTo(x + w * 0.2 + shake, y + h * 0.55);
+      ctx.quadraticCurveTo(x + w/2 + shake, y + h * 0.1, x + w * 0.8 + shake, y + h * 0.55);
+      ctx.lineWidth = 8;
+      ctx.strokeStyle = '#ff8844';
+      ctx.stroke();
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = '#2a1a0a';
+      ctx.stroke();
+      
+      // Head
+      ctx.fillStyle = '#ff8844';
+      ctx.beginPath();
+      ctx.arc(x + w * 0.8 + shake, y + h * 0.4, w * 0.16, 0, Math.PI * 2);
+      ctx.fill(); ctx.stroke();
+      
+      // Ears (triangles)
+      ctx.fillStyle = '#ff8844';
+      ctx.beginPath();
+      ctx.moveTo(x + w * 0.72 + shake, y + h * 0.28);
+      ctx.lineTo(x + w * 0.7 + shake, y + h * 0.1);
+      ctx.lineTo(x + w * 0.78 + shake, y + h * 0.25);
+      ctx.fill(); ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(x + w * 0.82 + shake, y + h * 0.25);
+      ctx.lineTo(x + w * 0.85 + shake, y + h * 0.08);
+      ctx.lineTo(x + w * 0.9 + shake, y + h * 0.25);
+      ctx.fill(); ctx.stroke();
+      
+      // Inner ears
+      ctx.fillStyle = '#ffaa88';
+      ctx.beginPath();
+      ctx.moveTo(x + w * 0.73 + shake, y + h * 0.27);
+      ctx.lineTo(x + w * 0.72 + shake, y + h * 0.15);
+      ctx.lineTo(x + w * 0.77 + shake, y + h * 0.25);
+      ctx.fill();
+      
+      // Angry eyes
+      ctx.fillStyle = '#44cc44';
+      ctx.beginPath();
+      ctx.arc(x + w * 0.77 + shake, y + h * 0.38, 4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(x + w * 0.86 + shake, y + h * 0.38, 4, 0, Math.PI * 2);
+      ctx.fill();
+      // Slit pupils
+      ctx.fillStyle = '#111';
+      ctx.fillRect(x + w * 0.765 + shake, y + h * 0.35, 2, 8);
+      ctx.fillRect(x + w * 0.855 + shake, y + h * 0.35, 2, 8);
+      // Angry eyebrow lines
+      ctx.strokeStyle = '#2a1a0a';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(x + w * 0.73 + shake, y + h * 0.32);
+      ctx.lineTo(x + w * 0.79 + shake, y + h * 0.34);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(x + w * 0.9 + shake, y + h * 0.32);
+      ctx.lineTo(x + w * 0.84 + shake, y + h * 0.34);
+      ctx.stroke();
+      
+      // Mouth / hiss
+      if (frame % 60 < 15) {
+        ctx.fillStyle = '#ff4444';
+        ctx.beginPath();
+        ctx.arc(x + w * 0.82 + shake, y + h * 0.48, 4, 0, Math.PI);
+        ctx.fill();
+        // Fangs
+        ctx.fillStyle = '#fff';
+        ctx.fillRect(x + w * 0.8 + shake, y + h * 0.47, 2, 3);
+        ctx.fillRect(x + w * 0.84 + shake, y + h * 0.47, 2, 3);
+      }
+      
+      // Tail (flicking angrily)
+      ctx.strokeStyle = '#ff8844';
+      ctx.lineWidth = 5;
+      ctx.beginPath();
+      ctx.moveTo(x + w * 0.15 + shake, y + h * 0.5);
+      ctx.quadraticCurveTo(x - 5 + shake, y + h * 0.2 + Math.sin(frame * 0.2) * 20, x + shake, y + h * 0.1);
+      ctx.stroke();
+      ctx.strokeStyle = '#2a1a0a';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+      
+      // Legs
+      ctx.fillStyle = '#ff8844';
+      const legBob = Math.sin(frame * 0.2) * 2;
+      this.paperRect(x + w * 0.25 + shake, y + h * 0.7 + legBob, 8, h * 0.3 - legBob, '#ff8844');
+      this.paperRect(x + w * 0.4 + shake, y + h * 0.7 - legBob, 8, h * 0.3 + legBob, '#ff8844');
+      this.paperRect(x + w * 0.6 + shake, y + h * 0.7 + legBob, 8, h * 0.3 - legBob, '#ff8844');
+      this.paperRect(x + w * 0.72 + shake, y + h * 0.7 - legBob, 8, h * 0.3 + legBob, '#ff8844');
+      
+      // Fur puff when angry (low HP)
+      if (hp < maxHp / 2) {
+        ctx.globalAlpha = 0.3;
+        for (let i = 0; i < 5; i++) {
+          const px = x + w * 0.3 + Math.random() * w * 0.5 + shake;
+          const py = y + h * 0.15 + Math.random() * 10;
+          ctx.fillStyle = '#ffaa66';
+          ctx.beginPath();
+          ctx.arc(px, py, 3, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.globalAlpha = 1;
+      }
+      
+      this.hpBar(x, y - 15, w, hp, maxHp);
+    }
+    else if (type === 'squirrel') {
+      // Squirrel boss - fast, jumpy, throws acorns
+      const bounce = Math.abs(Math.sin(frame * 0.12)) * 8;
+      const shake = Math.sin(frame * 0.3) * 2;
+      
+      // Big fluffy tail
+      ctx.fillStyle = '#aa7744';
+      ctx.strokeStyle = '#2a1a0a';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(x + w * 0.1 + shake, y + h * 0.5 - bounce);
+      ctx.quadraticCurveTo(x - 10 + shake, y - 15 - bounce, x + w * 0.2 + shake, y + h * 0.1 - bounce);
+      ctx.quadraticCurveTo(x + w * 0.35 + shake, y - 10 - bounce, x + w * 0.3 + shake, y + h * 0.3 - bounce);
+      ctx.fill(); ctx.stroke();
+      
+      // Body
+      ctx.fillStyle = '#cc8855';
+      ctx.beginPath();
+      ctx.ellipse(x + w * 0.5 + shake, y + h * 0.55 - bounce, w * 0.22, h * 0.22, 0, 0, Math.PI * 2);
+      ctx.fill(); ctx.stroke();
+      
+      // White belly
+      ctx.fillStyle = '#f5e6c8';
+      ctx.beginPath();
+      ctx.ellipse(x + w * 0.52 + shake, y + h * 0.58 - bounce, w * 0.12, h * 0.14, 0, 0, Math.PI * 2);
+      ctx.fill();
+      
+      // Head
+      ctx.fillStyle = '#cc8855';
+      ctx.beginPath();
+      ctx.arc(x + w * 0.65 + shake, y + h * 0.32 - bounce, w * 0.15, 0, Math.PI * 2);
+      ctx.fill(); ctx.stroke();
+      
+      // Ears (round tufted)
+      ctx.fillStyle = '#cc8855';
+      ctx.beginPath();
+      ctx.arc(x + w * 0.58 + shake, y + h * 0.18 - bounce, 5, 0, Math.PI * 2);
+      ctx.fill(); ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(x + w * 0.72 + shake, y + h * 0.18 - bounce, 5, 0, Math.PI * 2);
+      ctx.fill(); ctx.stroke();
+      // Ear tufts
+      ctx.fillStyle = '#ddaa77';
+      ctx.beginPath();
+      ctx.arc(x + w * 0.58 + shake, y + h * 0.15 - bounce, 2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(x + w * 0.72 + shake, y + h * 0.15 - bounce, 2, 0, Math.PI * 2);
+      ctx.fill();
+      
+      // Beady eyes (mischievous)
+      ctx.fillStyle = '#111';
+      ctx.beginPath();
+      ctx.arc(x + w * 0.6 + shake, y + h * 0.3 - bounce, 3.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(x + w * 0.7 + shake, y + h * 0.3 - bounce, 3.5, 0, Math.PI * 2);
+      ctx.fill();
+      // Eye shine
+      ctx.fillStyle = '#fff';
+      ctx.beginPath();
+      ctx.arc(x + w * 0.61 + shake, y + h * 0.28 - bounce, 1.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(x + w * 0.71 + shake, y + h * 0.28 - bounce, 1.5, 0, Math.PI * 2);
+      ctx.fill();
+      
+      // Nose
+      ctx.fillStyle = '#553322';
+      ctx.beginPath();
+      ctx.arc(x + w * 0.73 + shake, y + h * 0.36 - bounce, 2, 0, Math.PI * 2);
+      ctx.fill();
+      
+      // Cheeky grin
+      ctx.strokeStyle = '#553322';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(x + w * 0.68 + shake, y + h * 0.38 - bounce, 5, 0.2, Math.PI - 0.2);
+      ctx.stroke();
+      
+      // Buck teeth
+      ctx.fillStyle = '#fff';
+      ctx.fillRect(x + w * 0.65 + shake, y + h * 0.39 - bounce, 3, 4);
+      ctx.fillRect(x + w * 0.69 + shake, y + h * 0.39 - bounce, 3, 4);
+      
+      // Arms (holding acorn when about to throw)
+      if (frame % 70 > 50) {
+        // Holding acorn
+        ctx.fillStyle = '#cc8855';
+        this.paperRect(x + w * 0.7 + shake, y + h * 0.42 - bounce, 10, 6, '#cc8855');
+        // Acorn
+        ctx.fillStyle = '#885522';
+        ctx.beginPath();
+        ctx.arc(x + w * 0.8 + shake, y + h * 0.43 - bounce, 4, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#aa8855';
+        ctx.fillRect(x + w * 0.77 + shake, y + h * 0.38 - bounce, 8, 4);
+      } else {
+        ctx.fillStyle = '#cc8855';
+        this.paperRect(x + w * 0.65 + shake, y + h * 0.48 - bounce, 8, 5, '#cc8855');
+      }
+      
+      // Legs
+      const legBob = Math.sin(frame * 0.25) * 2;
+      this.paperRect(x + w * 0.4 + shake, y + h * 0.7 - bounce + legBob, 7, h * 0.3 + bounce - legBob, '#cc8855');
+      this.paperRect(x + w * 0.55 + shake, y + h * 0.7 - bounce - legBob, 7, h * 0.3 + bounce + legBob, '#cc8855');
+      
+      this.hpBar(x, y - 20, w, hp, maxHp);
+    }
+    else if (type === 'vet') {
+      // The Vet - final boss
+      const shake = hp <= maxHp / 3 ? Math.sin(frame * 0.3) * 2 : 0;
+      
+      // White coat
+      this.paperRect(x + w * 0.2 + shake, y + h * 0.25, w * 0.6, h * 0.65, '#f0f0f0');
+      
+      // Head
+      ctx.fillStyle = '#f0c8a0';
+      ctx.strokeStyle = '#2a1a0a';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(x + w/2 + shake, y + h * 0.18, w * 0.18, 0, Math.PI * 2);
+      ctx.fill(); ctx.stroke();
+      
+      // Evil glasses
+      ctx.strokeStyle = '#2a1a0a';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(x + w * 0.37 + shake, y + h * 0.13, 10, 8);
+      ctx.strokeRect(x + w * 0.53 + shake, y + h * 0.13, 10, 8);
+      ctx.beginPath();
+      ctx.moveTo(x + w * 0.47 + shake, y + h * 0.17);
+      ctx.lineTo(x + w * 0.53 + shake, y + h * 0.17);
+      ctx.stroke();
+      
+      // Evil smile
+      ctx.beginPath();
+      ctx.arc(x + w/2 + shake, y + h * 0.22, 5, 0.1, Math.PI - 0.1);
+      ctx.stroke();
+      
+      // Syringe in hand
+      ctx.fillStyle = '#ccc';
+      this.paperRect(x + w * 0.75 + shake, y + h * 0.4 + Math.sin(frame * 0.1) * 3, 6, 25, '#ccc');
+      ctx.fillStyle = '#44cc44';
+      ctx.fillRect(x + w * 0.76 + shake, y + h * 0.4 + 5 + Math.sin(frame * 0.1) * 3, 4, 10);
+      
+      // Head mirror
+      ctx.fillStyle = '#ddd';
+      ctx.beginPath();
+      ctx.arc(x + w * 0.55 + shake, y + h * 0.05, 6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#aaa';
+      ctx.stroke();
+      
+      this.hpBar(x, y - 15, w, hp, maxHp);
+    }
+    
+    ctx.restore();
+  },
+
+  hpBar(x, y, w, hp, maxHp) {
+    const barW = w * 0.8;
+    const barX = x + (w - barW) / 2;
+    ctx.fillStyle = '#333';
+    ctx.fillRect(barX, y, barW, 8);
+    const pct = hp / maxHp;
+    ctx.fillStyle = pct > 0.5 ? '#44cc44' : pct > 0.25 ? '#cccc44' : '#cc4444';
+    ctx.fillRect(barX + 1, y + 1, (barW - 2) * pct, 6);
+    ctx.strokeStyle = '#2a1a0a';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(barX, y, barW, 8);
+  },
+
+  // Collectibles
+  bone(x, y, w, h, frame) {
+    ctx.save();
+    const bob = Math.sin(frame * 0.1) * 3;
+    ctx.translate(x + w/2, y + h/2 + bob);
+    ctx.rotate(Math.sin(frame * 0.05) * 0.2);
+    ctx.fillStyle = '#f5f0e0';
+    ctx.strokeStyle = '#2a1a0a';
+    ctx.lineWidth = 1.5;
+    // Bone shape
+    ctx.beginPath();
+    ctx.ellipse(-8, 0, 4, 5, 0, 0, Math.PI * 2);
+    ctx.fill(); ctx.stroke();
+    ctx.beginPath();
+    ctx.ellipse(8, 0, 4, 5, 0, 0, Math.PI * 2);
+    ctx.fill(); ctx.stroke();
+    ctx.fillRect(-8, -3, 16, 6);
+    ctx.fillStyle = '#f5f0e0';
+    ctx.fillRect(-6, -2, 12, 4);
+    ctx.restore();
+  },
+
+  tennisBall(x, y, w, h, frame) {
+    ctx.save();
+    const bob = Math.sin(frame * 0.12 + 1) * 3;
+    ctx.fillStyle = '#aadd44';
+    ctx.strokeStyle = '#2a1a0a';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(x + w/2, y + h/2 + bob, 7, 0, Math.PI * 2);
+    ctx.fill(); ctx.stroke();
+    // Tennis ball line
+    ctx.strokeStyle = '#88bb22';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.arc(x + w/2, y + h/2 + bob, 5, -0.5, 0.5);
+    ctx.stroke();
+    ctx.restore();
+  },
+
+  treat(x, y, w, h, frame) {
+    ctx.save();
+    const bob = Math.sin(frame * 0.1 + 2) * 3;
+    // Heart shape for extra life
+    const hx = x + w/2, hy = y + h/2 + bob;
+    ctx.fillStyle = '#ff6688';
+    ctx.strokeStyle = '#2a1a0a';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(hx, hy + 5);
+    ctx.bezierCurveTo(hx - 8, hy - 3, hx - 8, hy - 8, hx, hy - 4);
+    ctx.bezierCurveTo(hx + 8, hy - 8, hx + 8, hy - 3, hx, hy + 5);
+    ctx.fill(); ctx.stroke();
+    ctx.restore();
+  },
+
+  hydrant(x, y, w, h, frame) {
+    ctx.save();
+    const glow = Math.sin(frame * 0.08) * 0.2 + 0.8;
+    ctx.globalAlpha = glow;
+    // Golden fire hydrant
+    this.paperRect(x + w * 0.25, y + h * 0.1, w * 0.5, h * 0.9, '#FFD700');
+    this.paperRect(x + w * 0.15, y + h * 0.2, w * 0.7, h * 0.2, '#FFD700');
+    this.paperRect(x + w * 0.2, y, w * 0.6, h * 0.15, '#FFD700');
+    // Sparkle
+    ctx.fillStyle = '#fff';
+    const sx = x + w/2 + Math.sin(frame * 0.15) * 5;
+    const sy = y + Math.cos(frame * 0.12) * 5;
+    ctx.fillRect(sx - 1, sy - 4, 2, 8);
+    ctx.fillRect(sx - 4, sy - 1, 8, 2);
+    ctx.globalAlpha = 1;
+    ctx.restore();
+  },
+
+  kibble(x, y, w, h, frame) {
+    const bob = Math.sin(frame * 0.15 + x) * 2;
+    ctx.fillStyle = '#aa7744';
+    ctx.strokeStyle = '#2a1a0a';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.ellipse(x + w/2, y + h/2 + bob, 5, 4, 0, 0, Math.PI * 2);
+    ctx.fill(); ctx.stroke();
+  },
+
+  // Lever
+  lever(x, y, w, h, pulled) {
+    // Base
+    this.paperRect(x + w * 0.3, y + h * 0.5, w * 0.4, h * 0.5, '#888');
+    // Handle
+    ctx.save();
+    ctx.translate(x + w/2, y + h * 0.5);
+    ctx.rotate(pulled ? 0.6 : -0.6);
+    this.paperRect(-3, -h * 0.5, 6, h * 0.5, '#cc3333');
+    // Knob
+    ctx.fillStyle = '#ff4444';
+    ctx.beginPath();
+    ctx.arc(0, -h * 0.5, 6, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#2a1a0a';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.restore();
+  },
+
+  // Lava
+  lava(x, y, w, h, frame) {
+    ctx.fillStyle = '#ff4400';
+    ctx.fillRect(x, y, w, h);
+    // Bubbles
+    for (let i = 0; i < 5; i++) {
+      const bx = x + ((frame * 2 + i * 50) % w);
+      const by = y + Math.sin(frame * 0.1 + i) * 5 + 5;
+      ctx.fillStyle = '#ffaa00';
+      ctx.beginPath();
+      ctx.arc(bx, by, 3 + Math.sin(frame * 0.1 + i) * 2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    // Top glow
+    const grad = ctx.createLinearGradient(x, y, x, y + 10);
+    grad.addColorStop(0, 'rgba(255,200,0,0.5)');
+    grad.addColorStop(1, 'rgba(255,68,0,0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(x, y - 5, w, 15);
+  },
+
+  // Projectile (syringe from vet)
+  syringe(x, y, angle) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(angle);
+    ctx.fillStyle = '#ccc';
+    ctx.fillRect(-8, -2, 16, 4);
+    ctx.fillStyle = '#44cc44';
+    ctx.fillRect(-5, -1, 6, 2);
+    // Needle
+    ctx.fillStyle = '#888';
+    ctx.fillRect(8, -0.5, 5, 1);
+    ctx.restore();
+  },
+
+  // Tennis ball projectile
+  ballProjectile(x, y) {
+    ctx.fillStyle = '#aadd44';
+    ctx.strokeStyle = '#2a1a0a';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.arc(x, y, 5, 0, Math.PI * 2);
+    ctx.fill(); ctx.stroke();
+  },
+
+  // Particle effects
+  particle(x, y, size, color, alpha) {
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = color;
+    ctx.fillRect(x - size/2, y - size/2, size, size);
+    ctx.restore();
+  }
+};
+
+// ============================================================
+// LEVEL DATA
+// ============================================================
+const TILE = 32;
+const GRAVITY = 0.48;
+const JUMP_FORCE = -13;
+const MOVE_SPEED = 4.5;
+const MAX_FALL = 12;
+
+// Level definitions: platforms, enemies, items, boss config
+function createLevel(num) {
+  const level = {
+    platforms: [],
+    enemies: [],
+    items: [],
+    secrets: [],
+    boss: null,
+    width: 0,
+    bg: {},
+    name: '',
+    musicKey: '',
+    leverPos: null,
+    lavaZone: null,
+    exitX: 0
+  };
+
+  if (num === 1) {
+    // HOUSE LEVEL
+    level.name = 'The House';
+    level.musicKey = 'house';
+    level.width = 3200;
+    level.bg = { 
+      skyColor: '#fff8e8', 
+      floorColor: '#c4956a', 
+      wallColor: '#f0e0c8',
+      detail: 'house' 
+    };
+    
+    // Ground
+    for (let x = 0; x < 3200; x += TILE) {
+      if (x < 600 || x > 700) { // Gap
+        level.platforms.push({ x, y: 468, w: TILE, h: TILE, type: 'ground' });
+      }
+    }
+    
+    // Furniture platforms
+    level.platforms.push({ x: 100, y: 360, w: 120, h: 20, type: 'furniture', label: 'couch' });
+    level.platforms.push({ x: 300, y: 300, w: 80, h: 20, type: 'furniture', label: 'shelf' });
+    level.platforms.push({ x: 500, y: 340, w: 60, h: 20, type: 'furniture', label: 'table' });
+    level.platforms.push({ x: 750, y: 380, w: 80, h: 20, type: 'furniture', label: 'chair' });
+    level.platforms.push({ x: 900, y: 320, w: 100, h: 20, type: 'furniture', label: 'bookshelf' });
+    level.platforms.push({ x: 1050, y: 370, w: 70, h: 20, type: 'furniture', label: 'stool' });
+    level.platforms.push({ x: 1200, y: 280, w: 120, h: 20, type: 'furniture', label: 'cabinet' });
+    level.platforms.push({ x: 1400, y: 340, w: 80, h: 20, type: 'furniture', label: 'desk' });
+    level.platforms.push({ x: 1550, y: 390, w: 100, h: 20, type: 'furniture', label: 'bed' });
+    level.platforms.push({ x: 1700, y: 300, w: 60, h: 20, type: 'furniture', label: 'nightstand' });
+    level.platforms.push({ x: 1850, y: 350, w: 80, h: 20, type: 'furniture', label: 'dresser' });
+    level.platforms.push({ x: 2000, y: 280, w: 100, h: 20, type: 'furniture', label: 'wardrobe' });
+    level.platforms.push({ x: 2200, y: 340, w: 70, h: 20, type: 'furniture', label: 'table' });
+    
+    // Secret area above (high platforms)
+    level.platforms.push({ x: 300, y: 240, w: 80, h: 12, type: 'secret' });
+    level.platforms.push({ x: 450, y: 210, w: 80, h: 12, type: 'secret' });
+    
+    // Boss area
+    level.platforms.push({ x: 2500, y: 350, w: 200, h: 20, type: 'furniture', label: 'arena' });
+    level.platforms.push({ x: 2750, y: 280, w: 80, h: 20, type: 'furniture', label: 'high' });
+    level.platforms.push({ x: 2600, y: 220, w: 60, h: 20, type: 'furniture', label: 'higher' });
+    
+    // Enemies
+    level.enemies.push({ x: 400, y: 430, type: 'basic', patrol: [350, 550] });
+    level.enemies.push({ x: 800, y: 430, type: 'basic', patrol: [750, 950] });
+    level.enemies.push({ x: 1100, y: 430, type: 'basic', patrol: [1050, 1250] });
+    level.enemies.push({ x: 1500, y: 430, type: 'fast', patrol: [1400, 1650] });
+    level.enemies.push({ x: 1900, y: 430, type: 'basic', patrol: [1850, 2050] });
+    level.enemies.push({ x: 2200, y: 430, type: 'fast', patrol: [2100, 2350] });
+    
+    // Items
+    level.items.push({ x: 150, y: 330, type: 'kibble' });
+    level.items.push({ x: 350, y: 270, type: 'kibble' });
+    level.items.push({ x: 550, y: 310, type: 'kibble' });
+    level.items.push({ x: 900, y: 290, type: 'bone' }); // Power-up!
+    level.items.push({ x: 1250, y: 250, type: 'kibble' });
+    level.items.push({ x: 1450, y: 310, type: 'ball' });
+    level.items.push({ x: 1700, y: 270, type: 'kibble' });
+    level.items.push({ x: 2050, y: 250, type: 'kibble' });
+    level.items.push({ x: 2250, y: 310, type: 'kibble' });
+    
+    // Secrets
+    level.items.push({ x: 470, y: 120, type: 'treat' }); // Extra life on secret platform
+    level.items.push({ x: 320, y: 150, type: 'hydrant' }); // Golden hydrant secret!
+    
+    // Boss: Giant Roomba
+    level.boss = { x: 2650, y: 370, w: 80, h: 70, type: 'house_cat', hp: 6, maxHp: 6, pattern: 'pounce', triggerX: 2450 };
+    level.exitX = 2900;
+  }
+  else if (num === 2) {
+    // YARD LEVEL
+    level.name = 'The Yard';
+    level.musicKey = 'yard';
+    level.width = 4000;
+    level.bg = { 
+      skyColor: '#87CEEB', 
+      floorColor: '#6aaa4a', 
+      wallColor: '#5a9a3a',
+      detail: 'yard' 
+    };
+    
+    // Ground with more gaps
+    for (let x = 0; x < 4000; x += TILE) {
+      if ((x >= 500 && x <= 620) || (x >= 1200 && x <= 1350) || (x >= 2400 && x <= 2550)) continue;
+      level.platforms.push({ x, y: 468, w: TILE, h: TILE, type: 'ground' });
+    }
+    
+    // Natural platforms (rocks, stumps, fences)
+    level.platforms.push({ x: 150, y: 380, w: 80, h: 20, type: 'nature', label: 'rock' });
+    level.platforms.push({ x: 350, y: 320, w: 70, h: 20, type: 'nature', label: 'stump' });
+    level.platforms.push({ x: 520, y: 370, w: 80, h: 15, type: 'nature', label: 'branch' });
+    level.platforms.push({ x: 700, y: 300, w: 100, h: 20, type: 'nature', label: 'fence' });
+    level.platforms.push({ x: 900, y: 360, w: 60, h: 20, type: 'nature', label: 'rock' });
+    level.platforms.push({ x: 1050, y: 290, w: 80, h: 20, type: 'nature', label: 'treehouse' });
+    level.platforms.push({ x: 1220, y: 350, w: 60, h: 15, type: 'nature', label: 'lily' });
+    level.platforms.push({ x: 1320, y: 320, w: 60, h: 15, type: 'nature', label: 'lily' });
+    level.platforms.push({ x: 1500, y: 370, w: 100, h: 20, type: 'nature', label: 'bench' });
+    level.platforms.push({ x: 1700, y: 300, w: 80, h: 20, type: 'nature', label: 'shed' });
+    level.platforms.push({ x: 1900, y: 340, w: 70, h: 20, type: 'nature', label: 'rock' });
+    level.platforms.push({ x: 2100, y: 280, w: 100, h: 20, type: 'nature', label: 'greenhouse' });
+    level.platforms.push({ x: 2300, y: 350, w: 80, h: 20, type: 'nature', label: 'wheelbarrow' });
+    level.platforms.push({ x: 2450, y: 380, w: 60, h: 15, type: 'nature', label: 'plank' });
+    level.platforms.push({ x: 2560, y: 340, w: 60, h: 15, type: 'nature', label: 'plank' });
+    level.platforms.push({ x: 2700, y: 300, w: 90, h: 20, type: 'nature', label: 'gazebo' });
+    level.platforms.push({ x: 2900, y: 360, w: 80, h: 20, type: 'nature', label: 'compost' });
+    
+    // Secret tree canopy platforms
+    level.platforms.push({ x: 1000, y: 230, w: 70, h: 12, type: 'secret' });
+    level.platforms.push({ x: 1120, y: 200, w: 70, h: 12, type: 'secret' });
+    level.platforms.push({ x: 1250, y: 180, w: 80, h: 12, type: 'secret' });
+    
+    // Boss area
+    level.platforms.push({ x: 3200, y: 370, w: 200, h: 20, type: 'nature', label: 'arena' });
+    level.platforms.push({ x: 3450, y: 300, w: 80, h: 20, type: 'nature', label: 'high' });
+    level.platforms.push({ x: 3300, y: 230, w: 70, h: 20, type: 'nature', label: 'higher' });
+    level.platforms.push({ x: 3550, y: 360, w: 80, h: 20, type: 'nature', label: 'side' });
+    
+    // Enemies
+    level.enemies.push({ x: 300, y: 430, type: 'basic', patrol: [200, 450] });
+    level.enemies.push({ x: 700, y: 430, type: 'fast', patrol: [650, 850] });
+    level.enemies.push({ x: 1000, y: 430, type: 'basic', patrol: [900, 1150] });
+    level.enemies.push({ x: 1500, y: 430, type: 'fast', patrol: [1400, 1600] });
+    level.enemies.push({ x: 1800, y: 430, type: 'shield', patrol: [1700, 1950] });
+    level.enemies.push({ x: 2100, y: 430, type: 'basic', patrol: [2000, 2250] });
+    level.enemies.push({ x: 2500, y: 430, type: 'fast', patrol: [2400, 2600] });
+    level.enemies.push({ x: 2900, y: 430, type: 'shield', patrol: [2800, 3050] });
+    
+    // Items
+    level.items.push({ x: 200, y: 350, type: 'kibble' });
+    level.items.push({ x: 400, y: 290, type: 'kibble' });
+    level.items.push({ x: 600, y: 340, type: 'bone' });
+    level.items.push({ x: 850, y: 330, type: 'kibble' });
+    level.items.push({ x: 1100, y: 260, type: 'kibble' });
+    level.items.push({ x: 1350, y: 290, type: 'ball' });
+    level.items.push({ x: 1600, y: 340, type: 'kibble' });
+    level.items.push({ x: 1800, y: 270, type: 'kibble' });
+    level.items.push({ x: 2000, y: 340, type: 'treat' });
+    level.items.push({ x: 2200, y: 250, type: 'kibble' });
+    level.items.push({ x: 2500, y: 310, type: 'bone' });
+    level.items.push({ x: 2750, y: 270, type: 'kibble' });
+    
+    // Secret treetop items
+    level.items.push({ x: 1140, y: 110, type: 'hydrant' });
+    level.items.push({ x: 1270, y: 90, type: 'treat' });
+    
+    // Boss: Drone Vacuum
+    level.boss = { x: 3400, y: 340, w: 65, h: 60, type: 'squirrel', hp: 5, maxHp: 5, pattern: 'acorn', triggerX: 3150 };
+    level.exitX = 3700;
+  }
+  else if (num === 3) {
+    // VET CLINIC LEVEL
+    level.name = "The Vet's Office";
+    level.musicKey = 'vet';
+    level.width = 4500;
+    level.bg = { 
+      skyColor: '#e8eef5', 
+      floorColor: '#c0c8d0', 
+      wallColor: '#d8e0e8',
+      detail: 'vet' 
+    };
+    
+    // Ground with lava gaps
+    for (let x = 0; x < 4500; x += TILE) {
+      if ((x >= 800 && x <= 950) || (x >= 1600 && x <= 1780) || (x >= 2800 && x <= 2980)) continue;
+      if (x >= 3800 && x <= 4100) continue; // Boss lava pit
+      level.platforms.push({ x, y: 468, w: TILE, h: TILE, type: 'ground' });
+    }
+    
+    // Lava zones
+    level.lavaZones = [
+      { x: 800, y: 475, w: 150, h: 25 },
+      { x: 1600, y: 475, w: 180, h: 25 },
+      { x: 2800, y: 475, w: 180, h: 25 },
+      { x: 3800, y: 440, w: 300, h: 60 }, // Boss lava
+    ];
+    
+    // Clinical platforms
+    level.platforms.push({ x: 150, y: 380, w: 100, h: 20, type: 'clinic', label: 'exam table' });
+    level.platforms.push({ x: 350, y: 320, w: 80, h: 20, type: 'clinic', label: 'counter' });
+    level.platforms.push({ x: 550, y: 360, w: 70, h: 20, type: 'clinic', label: 'scale' });
+    level.platforms.push({ x: 750, y: 300, w: 90, h: 20, type: 'clinic', label: 'cabinet' });
+    level.platforms.push({ x: 850, y: 380, w: 60, h: 15, type: 'clinic', label: 'stool' });
+    level.platforms.push({ x: 960, y: 340, w: 60, h: 15, type: 'clinic', label: 'tray' });
+    level.platforms.push({ x: 1100, y: 290, w: 100, h: 20, type: 'clinic', label: 'x-ray' });
+    level.platforms.push({ x: 1300, y: 360, w: 80, h: 20, type: 'clinic', label: 'bench' });
+    level.platforms.push({ x: 1500, y: 300, w: 70, h: 20, type: 'clinic', label: 'shelf' });
+    level.platforms.push({ x: 1650, y: 370, w: 60, h: 15, type: 'clinic', label: 'step' });
+    level.platforms.push({ x: 1790, y: 330, w: 70, h: 15, type: 'clinic', label: 'step' });
+    level.platforms.push({ x: 1900, y: 280, w: 100, h: 20, type: 'clinic', label: 'surgery light' });
+    level.platforms.push({ x: 2100, y: 350, w: 80, h: 20, type: 'clinic', label: 'cage' });
+    level.platforms.push({ x: 2300, y: 300, w: 90, h: 20, type: 'clinic', label: 'medicine cabinet' });
+    level.platforms.push({ x: 2500, y: 360, w: 70, h: 20, type: 'clinic', label: 'sink' });
+    level.platforms.push({ x: 2700, y: 290, w: 80, h: 20, type: 'clinic', label: 'monitor' });
+    level.platforms.push({ x: 2850, y: 370, w: 60, h: 15, type: 'clinic', label: 'step' });
+    level.platforms.push({ x: 2990, y: 330, w: 70, h: 15, type: 'clinic', label: 'step' });
+    level.platforms.push({ x: 3100, y: 280, w: 100, h: 20, type: 'clinic', label: 'operating table' });
+    level.platforms.push({ x: 3300, y: 350, w: 80, h: 20, type: 'clinic', label: 'cart' });
+    level.platforms.push({ x: 3500, y: 300, w: 90, h: 20, type: 'clinic', label: 'equipment' });
+    
+    // Boss arena platforms
+    level.platforms.push({ x: 3700, y: 380, w: 90, h: 20, type: 'clinic', label: 'left platform' });
+    level.platforms.push({ x: 4110, y: 380, w: 90, h: 20, type: 'clinic', label: 'right platform' });
+    level.platforms.push({ x: 3850, y: 300, w: 80, h: 20, type: 'clinic', label: 'mid left' });
+    level.platforms.push({ x: 4000, y: 300, w: 80, h: 20, type: 'clinic', label: 'mid right' });
+    level.platforms.push({ x: 3920, y: 220, w: 70, h: 20, type: 'clinic', label: 'top' });
+    
+    // LEVER platform
+    level.platforms.push({ x: 4200, y: 250, w: 60, h: 20, type: 'lever_platform' });
+    level.leverPos = { x: 4210, y: 210, w: 40, h: 40 };
+    
+    // Secret area
+    level.platforms.push({ x: 1100, y: 230, w: 70, h: 12, type: 'secret' });
+    level.platforms.push({ x: 1250, y: 200, w: 70, h: 12, type: 'secret' });
+    
+    // Enemies
+    level.enemies.push({ x: 300, y: 430, type: 'fast', patrol: [200, 500] });
+    level.enemies.push({ x: 600, y: 430, type: 'shield', patrol: [500, 750] });
+    level.enemies.push({ x: 1000, y: 430, type: 'fast', patrol: [960, 1150] });
+    level.enemies.push({ x: 1300, y: 430, type: 'shield', patrol: [1200, 1500] });
+    level.enemies.push({ x: 1700, y: 430, type: 'fast', patrol: [1600, 1800] });
+    level.enemies.push({ x: 2000, y: 430, type: 'shield', patrol: [1900, 2150] });
+    level.enemies.push({ x: 2300, y: 430, type: 'fast', patrol: [2200, 2500] });
+    level.enemies.push({ x: 2600, y: 430, type: 'basic', patrol: [2500, 2750] });
+    level.enemies.push({ x: 3000, y: 430, type: 'shield', patrol: [2990, 3200] });
+    level.enemies.push({ x: 3400, y: 430, type: 'fast', patrol: [3300, 3550] });
+    
+    // Items
+    level.items.push({ x: 200, y: 350, type: 'kibble' });
+    level.items.push({ x: 400, y: 290, type: 'bone' });
+    level.items.push({ x: 600, y: 330, type: 'kibble' });
+    level.items.push({ x: 800, y: 270, type: 'kibble' });
+    level.items.push({ x: 1000, y: 310, type: 'ball' });
+    level.items.push({ x: 1200, y: 260, type: 'kibble' });
+    level.items.push({ x: 1400, y: 330, type: 'treat' });
+    level.items.push({ x: 1600, y: 270, type: 'kibble' });
+    level.items.push({ x: 1850, y: 250, type: 'bone' });
+    level.items.push({ x: 2050, y: 320, type: 'kibble' });
+    level.items.push({ x: 2250, y: 270, type: 'ball' });
+    level.items.push({ x: 2450, y: 330, type: 'kibble' });
+    level.items.push({ x: 2650, y: 260, type: 'kibble' });
+    level.items.push({ x: 2900, y: 340, type: 'treat' });
+    level.items.push({ x: 3200, y: 250, type: 'bone' });
+    level.items.push({ x: 3500, y: 270, type: 'kibble' });
+    
+    // Secret items
+    level.items.push({ x: 1120, y: 140, type: 'hydrant' });
+    level.items.push({ x: 1270, y: 100, type: 'treat' });
+    
+    // Boss: The Vet
+    level.boss = { x: 3950, y: 160, w: 50, h: 70, type: 'vet', hp: 8, maxHp: 8, pattern: 'vet', triggerX: 3650 };
+    level.exitX = 4300;
+  }
+  
+  return level;
+}
+
+// CHARACTERS & ACHIEVEMENTS
+const CHARACTERS = {
+  dog: { name: 'Waffles' },
+  glub: { name: 'Glub the Fish' },
+  benny: { name: 'Benny the Gerbil' },
+  jones: { name: 'Jones the Cat' }
+};
+const achievements = { unlocked: ['dog'] };
+
+// ============================================================
+// GAME STATE
+// ============================================================
+const game = {
+  state: 'title', // title, playing, paused, gameover, victory, transition, boss_intro
+  levelNum: 1,
+  level: null,
+  score: 0,
+  lives: 3,
+  frame: 0,
+  cameraX: 0,
+  bossActive: false,
+  bossDefeated: false,
+  leverPulled: false,
+  transitionTimer: 0,
+  transitionText: '',
+  invincibleTimer: 0,
+  flickerTimer: 0,
+  hiddenBones: [false, false, false], // one per level
+  strayMode: false,
+  selectedChar: 'dog',
+  catBossDamageTaken: false,
+  titleSelection: 0,
+  showingUnlock: null,
+  unlockTimer: 0,
+  
+  // Player
+  player: {
+    x: 50, y: 350, w: 28, h: 34,
+    vx: 0, vy: 0,
+    grounded: false,
+    facing: 1,
+    frame: 0,
+    powerup: null,
+    powerupTimer: 0,
+    dead: false,
+    deathTimer: 0,
+    ballCooldown: 0,
+    hasBall: false
+  },
+  
+  // Active entities
+  enemies: [],
+  items: [],
+  projectiles: [],
+  particles: [],
+  floatingTexts: [],
+  
+  // Boss state
+  bossState: {
+    phase: 0,
+    timer: 0,
+    moveDir: 1,
+    attacking: false,
+    attackTimer: 0,
+    stunned: false,
+    stunTimer: 0,
+    fallen: false,
+    fallTimer: 0,
+    startY: 0
+  }
+};
+
+// ============================================================
+// INPUT HANDLING
+// ============================================================
+const keys = {};
+window.addEventListener('keydown', e => {
+  keys[e.code] = true;
+  if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) {
+    e.preventDefault();
+  }
+  if (e.code === 'Space' || e.code === 'Enter') {
+    if (game.state === 'title') {
+      if (game.titleSelection === 0) { game.strayMode = false; startGame(); }
+      else if (game.titleSelection === 1) { game.strayMode = true; startGame(); }
+      else if (game.titleSelection === 2) {
+        const chars = achievements.unlocked;
+        const idx = chars.indexOf(game.selectedChar);
+        game.selectedChar = chars[(idx + 1) % chars.length];
+      }
+    }
+    else if (game.state === 'gameover' || game.state === 'victory') {
+      game.state = 'title';
+    }
+  }
+  if (game.state === 'title') {
+    if (e.code === 'ArrowDown') game.titleSelection = Math.min(2, game.titleSelection + 1);
+    if (e.code === 'ArrowUp') game.titleSelection = Math.max(0, game.titleSelection - 1);
+  }
+  if (e.code === 'KeyX' || e.code === 'KeyZ') {
+    if (game.state === 'playing') playerAttack();
+  }
+  // Audio init on first input
+  AudioEngine.init();
+});
+window.addEventListener('keyup', e => { keys[e.code] = false; });
+
+// Touch controls
+['btnLeft', 'btnRight', 'btnJump', 'btnAttack'].forEach(id => {
+  const el = document.getElementById(id);
+  if (!el) return;
+  const evts = ['touchstart', 'mousedown'];
+  const endevts = ['touchend', 'mouseup', 'touchcancel'];
+  evts.forEach(evt => {
+    el.addEventListener(evt, e => {
+      e.preventDefault();
+      AudioEngine.init();
+      if (id === 'btnLeft') keys['ArrowLeft'] = true;
+      if (id === 'btnRight') keys['ArrowRight'] = true;
+      if (id === 'btnJump') {
+        keys['ArrowUp'] = true;
+        if (game.state === 'title') startGame();
+        else if (game.state === 'gameover' || game.state === 'victory') game.state = 'title';
+      }
+      if (id === 'btnAttack') {
+        if (game.state === 'playing') playerAttack();
+      }
+    });
+  });
+  endevts.forEach(evt => {
+    el.addEventListener(evt, e => {
+      if (id === 'btnLeft') keys['ArrowLeft'] = false;
+      if (id === 'btnRight') keys['ArrowRight'] = false;
+      if (id === 'btnJump') keys['ArrowUp'] = false;
+    });
+  });
+});
+
+// ============================================================
+// GAME LOGIC
+// ============================================================
+function startGame() {
+  AudioEngine.init();
+  game.state = 'playing';
+  game.levelNum = 1;
+  game.score = 0;
+  game.lives = game.strayMode ? 2 : 3;
+  game.hiddenBones = [false, false, false];
+  game.catBossDamageTaken = false;
+  game.player.hasBall = false;
+  loadLevel(1);
+}
+
+function loadLevel(num) {
+  game.level = createLevel(num);
+  game.levelNum = num;
+  game.cameraX = 0;
+  game.bossActive = false;
+  game.bossDefeated = false;
+  game.leverPulled = false;
+  game.invincibleTimer = 0;
+  game.frame = 0;
+  
+  // Reset player
+  game.player.x = 50;
+  game.player.y = 350;
+  game.player.vx = 0;
+  game.player.vy = 0;
+  game.player.grounded = false;
+  game.player.dead = false;
+  game.player.deathTimer = 0;
+  game.player.ballCooldown = 0;
+  // Preserve ball across levels
+  if (game.player.hasBall) {
+    game.player.powerup = 'ball';
+    game.player.powerupTimer = 999999;
+  } else {
+    game.player.powerup = null;
+    game.player.powerupTimer = 0;
+  }
+  
+  // Clone enemies and items from level data
+  game.enemies = game.level.enemies.map(e => ({
+    ...e, 
+    hp: e.type === 'shield' ? 2 : 1,
+    alive: true, 
+    vx: 1.5 * (e.type === 'fast' ? 1.8 : 1) * (game.strayMode ? 1.3 : 1),
+    deathTimer: 0,
+    frame: 0
+  }));
+  
+  game.items = game.level.items.map(i => ({ ...i, collected: false }));
+  game.projectiles = [];
+  game.particles = [];
+  game.floatingTexts = [];
+  
+  // Boss state reset
+  if (game.level.boss) {
+    if (game.strayMode) {
+      game.level.boss.maxHp = Math.ceil(game.level.boss.maxHp * 1.5);
+    }
+    game.level.boss.hp = game.level.boss.maxHp;
+    game.bossState = {
+      phase: 0, timer: 0, moveDir: 1,
+      attacking: false, attackTimer: 0,
+      stunned: false, stunTimer: 0,
+      fallen: false, fallTimer: 0,
+      startY: game.level.boss.y
+    };
+  }
+  
+  // Start appropriate music
+  AudioEngine.startMusic(game.level.musicKey);
+  
+  // Transition
+  game.state = 'transition';
+  game.transitionTimer = 120;
+  game.transitionText = game.level.name;
+}
+
+function playerAttack() {
+  const p = game.player;
+  if ((p.powerup === 'ball' || p.hasBall) && p.ballCooldown <= 0) {
+    // Shoot tennis ball
+    game.projectiles.push({
+      x: p.x + (p.facing > 0 ? p.w : 0),
+      y: p.y + p.h / 2 - 5,
+      vx: p.facing * 8,
+      vy: -1,
+      type: 'ball',
+      life: 60
+    });
+    p.ballCooldown = 20;
+    AudioEngine.playSFX('bark');
+  }
+}
+
+function hurtPlayer() {
+  if (game.invincibleTimer > 0) return;
+  if (game.player.powerup === 'bone') {
+    game.player.powerup = game.player.hasBall ? 'ball' : null;
+    game.player.powerupTimer = game.player.hasBall ? 999999 : 0;
+    game.invincibleTimer = 60;
+    AudioEngine.playSFX('hurt');
+    spawnParticles(game.player.x + game.player.w/2, game.player.y + game.player.h/2, '#FFD700', 8);
+    return;
+  }
+  
+  game.lives--;
+  if (game.bossActive && game.level && game.level.boss && game.level.boss.type === 'house_cat') {
+    game.catBossDamageTaken = true;
+  }
+  AudioEngine.playSFX('hurt');
+  spawnParticles(game.player.x + game.player.w/2, game.player.y + game.player.h/2, '#ff4444', 10);
+  
+  if (game.lives <= 0) {
+    game.player.dead = true;
+    game.player.deathTimer = 120;
+    AudioEngine.stopMusic();
+    AudioEngine.playSFX('gameover');
+  } else {
+    game.invincibleTimer = 90;
+  }
+}
+
+function spawnParticles(x, y, color, count) {
+  for (let i = 0; i < count; i++) {
+    game.particles.push({
+      x, y,
+      vx: (Math.random() - 0.5) * 6,
+      vy: (Math.random() - 0.5) * 6 - 2,
+      life: 30 + Math.random() * 20,
+      maxLife: 50,
+      color,
+      size: 2 + Math.random() * 4
+    });
+  }
+}
+
+function addFloatingText(x, y, text, color = '#2a1a0a') {
+  game.floatingTexts.push({ x, y, text, color, life: 40 });
+}
+
+function rectCollide(a, b) {
+  return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+}
+
+// ============================================================
+// UPDATE
+// ============================================================
+function update() {
+  game.frame++;
+  
+  if (game.state === 'title' || game.state === 'gameover' || game.state === 'victory') return;
+  
+  if (game.state === 'transition') {
+    game.transitionTimer--;
+    if (game.transitionTimer <= 0) {
+      game.state = 'playing';
+      // Ensure music is playing (audio context may have been suspended during transition)
+      AudioEngine.init();
+      if (game.level && !AudioEngine.musicInterval) {
+        AudioEngine.startMusic(game.level.musicKey);
+      }
+    }
+    return;
+  }
+  
+  if (game.state !== 'playing') return;
+  
+  const p = game.player;
+  const lvl = game.level;
+  
+  // Death handling
+  if (p.dead) {
+    p.deathTimer--;
+    if (p.deathTimer <= 0) {
+      game.state = 'gameover';
+    }
+    return;
+  }
+  
+  // Invincibility timer
+  if (game.invincibleTimer > 0) game.invincibleTimer--;
+  
+  // Powerup timer
+  if (p.powerup && p.powerup !== 'ball') {
+    p.powerupTimer--;
+    if (p.powerupTimer <= 0) {
+      p.powerup = p.hasBall ? 'ball' : null;
+      p.powerupTimer = p.hasBall ? 999999 : 0;
+    }
+  }
+  
+  if (p.ballCooldown > 0) p.ballCooldown--;
+  
+  // Movement
+  p.vx = 0;
+  if (keys['ArrowLeft'] || keys['KeyA']) { p.vx = -MOVE_SPEED; p.facing = -1; }
+  if (keys['ArrowRight'] || keys['KeyD']) { p.vx = MOVE_SPEED; p.facing = 1; }
+  if ((keys['ArrowUp'] || keys['KeyW'] || keys['Space']) && p.grounded) {
+    p.vy = JUMP_FORCE;
+    p.grounded = false;
+    AudioEngine.playSFX('jump');
+  }
+  
+  // Gravity
+  p.vy += GRAVITY;
+  if (p.vy > MAX_FALL) p.vy = MAX_FALL;
+  
+  // Move X
+  p.x += p.vx;
+  if (p.x < 0) p.x = 0;
+  if (p.x + p.w > lvl.width) p.x = lvl.width - p.w;
+  
+  // Platform collision X
+  for (const plat of lvl.platforms) {
+    if (plat.type === 'secret') continue; // pass-through
+    if (rectCollide(p, plat)) {
+      if (p.vx > 0) p.x = plat.x - p.w;
+      else if (p.vx < 0) p.x = plat.x + plat.w;
+    }
+  }
+  
+  // Move Y
+  p.y += p.vy;
+  p.grounded = false;
+  
+  // Platform collision Y
+  for (const plat of lvl.platforms) {
+    if (plat.type === 'secret') {
+      // Pass-through: only land when falling onto top
+      if (p.vy > 0 && p.x + p.w > plat.x && p.x < plat.x + plat.w) {
+        const feetPrev = (p.y + p.h) - p.vy;
+        if (feetPrev <= plat.y + 2 && p.y + p.h >= plat.y) {
+          p.y = plat.y - p.h; p.vy = 0; p.grounded = true;
+        }
+      }
+    } else if (rectCollide(p, plat)) {
+      if (p.vy > 0) {
+        p.y = plat.y - p.h;
+        p.vy = 0;
+        p.grounded = true;
+      } else if (p.vy < 0) {
+        p.y = plat.y + plat.h;
+        p.vy = 0;
+      }
+    }
+  }
+  
+  // Fall death
+  if (p.y > 520) {
+    hurtPlayer();
+    if (!p.dead) {
+      p.x = Math.max(50, game.cameraX + 50);
+      p.y = 200;
+      p.vy = 0;
+    }
+  }
+  
+  // Lava zones
+  if (lvl.lavaZones) {
+    for (const lz of lvl.lavaZones) {
+      if (rectCollide(p, { x: lz.x, y: lz.y - 5, w: lz.w, h: lz.h })) {
+        hurtPlayer();
+        if (!p.dead) {
+          p.y = lz.y - 50;
+          p.vy = JUMP_FORCE;
+        }
+      }
+    }
+  }
+  
+  // Lever check
+  if (lvl.leverPos && !game.leverPulled) {
+    if (rectCollide(p, lvl.leverPos)) {
+      game.leverPulled = true;
+      AudioEngine.playSFX('lever');
+      addFloatingText(lvl.leverPos.x, lvl.leverPos.y - 20, 'PULLED!', '#cc3333');
+      // Boss falls into lava
+      if (lvl.boss && game.bossActive && !game.bossDefeated) {
+        game.bossState.fallen = true;
+        game.bossState.fallTimer = 120;
+        AudioEngine.playSFX('boss_hit');
+      }
+    }
+  }
+  
+  // Animation frame
+  if (Math.abs(p.vx) > 0) p.frame += 0.3;
+  
+  // Camera
+  const targetCam = p.x - BASE_W * 0.35;
+  game.cameraX += (targetCam - game.cameraX) * 0.1;
+  game.cameraX = Math.max(0, Math.min(game.cameraX, lvl.width - BASE_W));
+  
+  // ---- ENEMIES ----
+  for (const e of game.enemies) {
+    if (!e.alive) {
+      e.deathTimer--;
+      continue;
+    }
+    e.frame++;
+    
+    // Patrol movement
+    e.x += e.vx;
+    if (e.x <= e.patrol[0] || e.x >= e.patrol[1]) e.vx = -e.vx;
+    
+    const ew = 32, eh = 24;
+    const eRect = { x: e.x, y: e.y, w: ew, h: eh };
+    
+    // Player collision
+    if (rectCollide(p, eRect)) {
+      if (p.vy > 0 && p.y + p.h < e.y + eh * 0.5) {
+        // Stomp!
+        e.hp--;
+        if (e.hp <= 0) {
+          e.alive = false;
+          e.deathTimer = 20;
+          game.score += e.type === 'shield' ? 200 : 100;
+          addFloatingText(e.x, e.y - 10, e.type === 'shield' ? '+200' : '+100', '#44aa44');
+        }
+        p.vy = JUMP_FORCE * 0.6;
+        AudioEngine.playSFX('stomp');
+        spawnParticles(e.x + ew/2, e.y + eh/2, '#888', 6);
+      } else {
+        hurtPlayer();
+      }
+    }
+  }
+  
+  // ---- ITEMS ----
+  for (const item of game.items) {
+    if (item.collected) continue;
+    const ir = { x: item.x, y: item.y, w: 20, h: 20 };
+    if (rectCollide(p, ir)) {
+      item.collected = true;
+      switch (item.type) {
+        case 'kibble':
+          game.score += 50;
+          addFloatingText(item.x, item.y - 10, '+50');
+          AudioEngine.playSFX('coin');
+          break;
+        case 'bone':
+          p.powerup = 'bone';
+          p.powerupTimer = 300;
+          addFloatingText(item.x, item.y - 10, 'INVINCIBLE!', '#FFD700');
+          AudioEngine.playSFX('powerup');
+          break;
+        case 'ball':
+          p.hasBall = true;
+          if (p.powerup !== 'bone') { p.powerup = 'ball'; p.powerupTimer = 999999; }
+          addFloatingText(item.x, item.y - 10, 'TENNIS BALL!', '#88cc44');
+          AudioEngine.playSFX('powerup');
+          break;
+        case 'treat':
+          game.lives++;
+          addFloatingText(item.x, item.y - 10, '+1 LIFE!', '#ff6688');
+          AudioEngine.playSFX('powerup');
+          break;
+        case 'hydrant':
+          game.score += 500;
+          game.hiddenBones[game.levelNum - 1] = true;
+          addFloatingText(item.x, item.y - 10, 'SECRET! +500', '#FFD700');
+          AudioEngine.playSFX('powerup');
+          break;
+      }
+      spawnParticles(item.x + 10, item.y + 10, '#ffdd44', 5);
+    }
+  }
+  
+  // ---- PROJECTILES ----
+  for (let i = game.projectiles.length - 1; i >= 0; i--) {
+    const proj = game.projectiles[i];
+    proj.x += proj.vx;
+    proj.y += proj.vy;
+    proj.life--;
+    
+    if (proj.life <= 0) { game.projectiles.splice(i, 1); continue; }
+    
+    if (proj.type === 'ball') {
+      // Hit enemies
+      for (const e of game.enemies) {
+        if (!e.alive) continue;
+        if (rectCollide({ x: proj.x - 5, y: proj.y - 5, w: 10, h: 10 }, { x: e.x, y: e.y, w: 32, h: 24 })) {
+          e.hp--;
+          if (e.hp <= 0) {
+            e.alive = false;
+            e.deathTimer = 20;
+            game.score += e.type === 'shield' ? 200 : 100;
+            addFloatingText(e.x, e.y - 10, '+' + (e.type === 'shield' ? 200 : 100), '#44aa44');
+          }
+          spawnParticles(proj.x, proj.y, '#aadd44', 4);
+          AudioEngine.playSFX('stomp');
+          game.projectiles.splice(i, 1);
+          break;
+        }
+      }
+      // Hit boss
+      if (game.bossActive && lvl.boss && lvl.boss.hp > 0 && !game.bossState.fallen) {
+        const b = lvl.boss;
+        if (rectCollide({ x: proj.x - 5, y: proj.y - 5, w: 10, h: 10 }, b)) {
+          b.hp--;
+          spawnParticles(proj.x, proj.y, '#ff4444', 6);
+          AudioEngine.playSFX('boss_hit');
+          game.projectiles.splice(i, 1);
+          if (b.hp <= 0) {
+            game.bossDefeated = true;
+            game.score += 1000;
+            addFloatingText(b.x, b.y - 20, '+1000!', '#FFD700');
+            AudioEngine.playSFX('victory');
+          }
+        }
+      }
+    }
+    else if (proj.type === 'syringe' || proj.type === 'acorn') {
+      // Apply gravity to acorns
+      if (proj.type === 'acorn') proj.vy += 0.12;
+      // Hit player
+      if (rectCollide({ x: proj.x - 8, y: proj.y - 4, w: 16, h: 8 }, p)) {
+        hurtPlayer();
+        game.projectiles.splice(i, 1);
+      }
+    }
+  }
+  
+  // ---- BOSS LOGIC ----
+  if (lvl.boss && !game.bossDefeated) {
+    const b = lvl.boss;
+    
+    if (!game.bossActive && p.x > b.triggerX) {
+      game.bossActive = true;
+      AudioEngine.startMusic('boss');
+      game.bossState.startY = b.y;
+    }
+    
+    if (game.bossActive) {
+      const bs = game.bossState;
+      bs.timer++;
+      
+      if (bs.fallen) {
+        // Boss falling into lava (vet)
+        b.y += 3;
+        bs.fallTimer--;
+        if (bs.fallTimer <= 0 || b.y > 500) {
+          game.bossDefeated = true;
+          b.hp = 0;
+          game.score += 2000;
+          addFloatingText(b.x, b.y - 40, 'DEFEATED! +2000', '#FFD700');
+          AudioEngine.playSFX('victory');
+        }
+        return; // skip other boss logic
+      }
+      
+      if (b.type === 'house_cat') {
+        // Cat: pounces toward player, pauses to hiss, vulnerable during hiss
+        if (!bs.stunned) {
+          // Pounce toward player
+          const dx = p.x - b.x;
+          const speed = b.hp < b.maxHp / 2 ? 4.5 : 3.5;
+          b.x += Math.sign(dx) * speed;
+          
+          // Stay in arena
+          const minX = b.triggerX + 30, maxX = b.triggerX + 450;
+          b.x = Math.max(minX, Math.min(maxX, b.x));
+          
+          // Pounce timer - cat hisses less often, shorter window
+          if (bs.timer % 100 < 4) {
+            bs.stunned = true;
+            bs.stunTimer = 25;
+          }
+          
+          // Player collision
+          if (rectCollide(p, b)) {
+            if (p.vy > 0 && p.y + p.h < b.y + b.h * 0.35) {
+              b.hp--;
+              p.vy = JUMP_FORCE * 0.7;
+              AudioEngine.playSFX('boss_hit');
+              spawnParticles(b.x + b.w/2, b.y, '#ff8844', 8);
+              bs.stunned = true;
+              bs.stunTimer = 50;
+              if (b.hp <= 0) {
+                game.bossDefeated = true;
+                game.score += 1000;
+                addFloatingText(b.x, b.y - 20, '+1000!', '#FFD700');
+                AudioEngine.playSFX('victory');
+              }
+            } else {
+              hurtPlayer();
+            }
+          }
+        } else {
+          // Hissing / stunned - cat sits still, vulnerable
+          bs.stunTimer--;
+          if (bs.stunTimer <= 0) bs.stunned = false;
+          
+          // Still vulnerable to stomps while hissing
+          if (rectCollide(p, b)) {
+            if (p.vy > 0 && p.y + p.h < b.y + b.h * 0.35) {
+              b.hp--;
+              p.vy = JUMP_FORCE * 0.7;
+              AudioEngine.playSFX('boss_hit');
+              spawnParticles(b.x + b.w/2, b.y, '#ff8844', 8);
+              if (b.hp <= 0) {
+                game.bossDefeated = true;
+                game.score += 1000;
+                addFloatingText(b.x, b.y - 20, '+1000!', '#FFD700');
+                AudioEngine.playSFX('victory');
+              }
+            }
+          }
+        }
+      }
+      else if (b.type === 'squirrel') {
+        // Squirrel: EASIER - slower, fewer acorns, generous stomp window
+        if (!bs.stunned) {
+          b.x += bs.moveDir * 2.2;
+          
+          const minX = b.triggerX + 30, maxX = b.triggerX + 400;
+          if (b.x < minX || b.x > maxX) {
+            bs.moveDir = -bs.moveDir;
+          }
+          
+          // Less vertical range
+          b.y = bs.startY + Math.sin(bs.timer * 0.06) * 30;
+          
+          // Throw acorns less often (every 110 frames) and slower
+          if (bs.timer % 110 === 0) {
+            const angle = Math.atan2(p.y - b.y, p.x - b.x);
+            game.projectiles.push({
+              x: b.x + b.w / 2,
+              y: b.y + b.h * 0.4,
+              vx: Math.cos(angle) * 3.5,
+              vy: Math.sin(angle) * 2,
+              type: 'acorn',
+              life: 100
+            });
+          }
+          
+          if (bs.timer % 55 === 0 && Math.random() > 0.6) {
+            bs.moveDir = -bs.moveDir;
+          }
+          
+          // Bigger stomp window (0.5 instead of 0.35)
+          if (rectCollide(p, b)) {
+            if (p.vy > 0 && p.y + p.h < b.y + b.h * 0.5) {
+              b.hp--;
+              p.vy = JUMP_FORCE * 0.7;
+              AudioEngine.playSFX('boss_hit');
+              spawnParticles(b.x + b.w/2, b.y + b.h/2, '#aa7744', 8);
+              bs.stunned = true;
+              bs.stunTimer = 45;
+              if (b.hp <= 0) {
+                game.bossDefeated = true;
+                game.score += 1000;
+                addFloatingText(b.x, b.y - 20, '+1000!', '#FFD700');
+                AudioEngine.playSFX('victory');
+              }
+            } else {
+              hurtPlayer();
+            }
+          }
+        } else {
+          bs.stunTimer--;
+          if (bs.stunTimer <= 0) bs.stunned = false;
+        }
+      }
+      else if (b.type === 'vet') {
+        // Vet: moves between platforms, throws syringes, must use lever
+        if (!bs.stunned) {
+          // Move toward player slowly
+          const dx = p.x - b.x;
+          b.x += Math.sign(dx) * 1.2;
+          
+          // Stay on platforms roughly
+          const minX = 3700, maxX = 4200;
+          b.x = Math.max(minX, Math.min(maxX, b.x));
+          
+          // Bob up and down slightly  
+          b.y = bs.startY + Math.sin(bs.timer * 0.04) * 10;
+          
+          // Throw syringes
+          if (bs.timer % 70 === 0) {
+            const angle = Math.atan2(p.y - b.y, p.x - b.x);
+            game.projectiles.push({
+              x: b.x + b.w/2,
+              y: b.y + b.h * 0.4,
+              vx: Math.cos(angle) * 5,
+              vy: Math.sin(angle) * 5,
+              type: 'syringe',
+              life: 100
+            });
+            // Double syringe when low HP
+            if (b.hp <= b.maxHp / 2) {
+              setTimeout(() => {
+                const a2 = angle + 0.3;
+                game.projectiles.push({
+                  x: b.x + b.w/2, y: b.y + b.h * 0.4,
+                  vx: Math.cos(a2) * 5, vy: Math.sin(a2) * 5,
+                  type: 'syringe', life: 100
+                });
+              }, 200);
+            }
+          }
+          
+          // Player stomp damages but doesn't kill
+          if (rectCollide(p, b)) {
+            if (p.vy > 0 && p.y + p.h < b.y + b.h * 0.3) {
+              b.hp = Math.max(1, b.hp - 1); // Can't kill by stomping, minimum 1 HP
+              p.vy = JUMP_FORCE * 0.7;
+              AudioEngine.playSFX('boss_hit');
+              spawnParticles(b.x + b.w/2, b.y, '#ffffff', 6);
+              bs.stunned = true;
+              bs.stunTimer = 45;
+              addFloatingText(b.x, b.y - 20, 'USE THE LEVER!', '#cc3333');
+            } else {
+              hurtPlayer();
+            }
+          }
+        } else {
+          bs.stunTimer--;
+          if (bs.stunTimer <= 0) bs.stunned = false;
+        }
+      }
+    }
+  }
+  
+  // Boss defeated - level complete
+  if (game.bossDefeated && p.x > lvl.exitX) {
+    // Achievement: beat cat without damage
+    if (game.levelNum === 1 && !game.catBossDamageTaken && !achievements.unlocked.includes('glub')) {
+      achievements.unlocked.push('glub');
+      game.showingUnlock = 'Glub the Fish'; game.unlockTimer = 180;
+    }
+    // Achievement: all hydrants
+    if (game.hiddenBones.every(b => b) && !achievements.unlocked.includes('benny')) {
+      achievements.unlocked.push('benny');
+      game.showingUnlock = 'Benny the Gerbil'; game.unlockTimer = 180;
+    }
+    
+    if (game.levelNum < 3) {
+      loadLevel(game.levelNum + 1);
+    } else {
+      // Achievement: stray mode
+      if (game.strayMode && !achievements.unlocked.includes('jones')) {
+        achievements.unlocked.push('jones');
+        game.showingUnlock = 'Jones the Cat'; game.unlockTimer = 180;
+      }
+      game.state = 'victory';
+      AudioEngine.stopMusic();
+      AudioEngine.playSFX('victory');
+    }
+  }
+  
+  // ---- PARTICLES ----
+  for (let i = game.particles.length - 1; i >= 0; i--) {
+    const pt = game.particles[i];
+    pt.x += pt.vx;
+    pt.y += pt.vy;
+    pt.vy += 0.1;
+    pt.life--;
+    if (pt.life <= 0) game.particles.splice(i, 1);
+  }
+  
+  // ---- FLOATING TEXT ----
+  for (let i = game.floatingTexts.length - 1; i >= 0; i--) {
+    const ft = game.floatingTexts[i];
+    ft.y -= 1;
+    ft.life--;
+    if (ft.life <= 0) game.floatingTexts.splice(i, 1);
+  }
+}
+
+// ============================================================
+// RENDERING
+// ============================================================
+function drawBackground() {
+  const lvl = game.level;
+  const bg = lvl.bg;
+  const cx = game.cameraX;
+  
+  // Sky
+  ctx.fillStyle = bg.skyColor;
+  ctx.fillRect(0, 0, BASE_W, BASE_H);
+  
+  // Paper texture on background
+  ctx.save();
+  ctx.globalAlpha = 0.03;
+  for (let i = 0; i < 40; i++) {
+    ctx.fillStyle = Math.random() > 0.5 ? '#000' : '#fff';
+    ctx.fillRect(Math.random() * BASE_W, Math.random() * BASE_H, Math.random() * 4, Math.random() * 4);
+  }
+  ctx.globalAlpha = 1;
+  ctx.restore();
+  
+  if (bg.detail === 'house') {
+    // Wallpaper pattern (parallax)
+    ctx.save();
+    ctx.globalAlpha = 0.08;
+    const patternOffset = -cx * 0.1;
+    for (let x = patternOffset % 60; x < BASE_W; x += 60) {
+      for (let y = 20; y < 400; y += 60) {
+        ctx.fillStyle = '#8B4513';
+        ctx.beginPath();
+        ctx.arc(x, y, 4, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    ctx.globalAlpha = 1;
+    ctx.restore();
+    
+    // Back wall molding
+    ctx.fillStyle = '#e8d5b8';
+    ctx.fillRect(0, 430, BASE_W, 8);
+    
+    // Windows (parallax)
+    const winX = 200 - cx * 0.2;
+    const winX2 = 550 - cx * 0.2;
+    [winX, winX2].forEach(wx => {
+      if (wx > -100 && wx < BASE_W + 100) {
+        Draw.paperRect(wx, 100, 80, 100, '#aaddff', '#8B5E3C', 3);
+        ctx.strokeStyle = '#8B5E3C';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(wx + 40, 100);
+        ctx.lineTo(wx + 40, 200);
+        ctx.moveTo(wx, 150);
+        ctx.lineTo(wx + 80, 150);
+        ctx.stroke();
+      }
+    });
+  }
+  else if (bg.detail === 'yard') {
+    // Clouds (parallax)
+    ctx.fillStyle = '#fff';
+    const cloudOffset = -cx * 0.05;
+    [[100, 50, 60], [300, 30, 80], [550, 60, 50], [700, 20, 70]].forEach(([bx, by, bw]) => {
+      const x = ((bx + cloudOffset) % (BASE_W + 200)) - 50;
+      ctx.beginPath();
+      ctx.arc(x, by, bw * 0.4, 0, Math.PI * 2);
+      ctx.arc(x + bw * 0.3, by - 10, bw * 0.3, 0, Math.PI * 2);
+      ctx.arc(x + bw * 0.5, by, bw * 0.35, 0, Math.PI * 2);
+      ctx.fill();
+    });
+    
+    // Trees (parallax)
+    const treeOffset = -cx * 0.15;
+    [150, 400, 650].forEach(tx => {
+      const x = tx + treeOffset;
+      if (x > -80 && x < BASE_W + 80) {
+        Draw.paperRect(x + 15, 280, 20, 150, '#8B5E3C');
+        ctx.fillStyle = '#4a8a3a';
+        ctx.beginPath();
+        ctx.arc(x + 25, 260, 45, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#2a1a0a';
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+      }
+    });
+    
+    // Fence (parallax)
+    ctx.fillStyle = '#c4956a';
+    ctx.strokeStyle = '#2a1a0a';
+    ctx.lineWidth = 1;
+    const fenceOffset = -cx * 0.3;
+    for (let fx = fenceOffset % 40; fx < BASE_W; fx += 40) {
+      ctx.fillRect(fx, 350, 6, 120);
+      ctx.strokeRect(fx, 350, 6, 120);
+    }
+    ctx.fillRect(0, 370, BASE_W, 4);
+    ctx.fillRect(0, 420, BASE_W, 4);
+  }
+  else if (bg.detail === 'vet') {
+    // Clinical feel - tiles on wall
+    ctx.save();
+    ctx.globalAlpha = 0.06;
+    for (let x = 0; x < BASE_W; x += 40) {
+      for (let y = 0; y < 440; y += 40) {
+        ctx.strokeStyle = '#666';
+        ctx.lineWidth = 0.5;
+        ctx.strokeRect(x, y, 40, 40);
+      }
+    }
+    ctx.globalAlpha = 1;
+    ctx.restore();
+    
+    // Medical posters (parallax)
+    const posterX = 300 - cx * 0.15;
+    if (posterX > -80 && posterX < BASE_W + 80) {
+      Draw.paperRect(posterX, 80, 60, 80, '#fff', '#ccc');
+      ctx.fillStyle = '#cc4444';
+      ctx.font = '10px Patrick Hand';
+      ctx.fillText('❤', posterX + 22, 125);
+    }
+    
+    // Fluorescent light strips
+    ctx.fillStyle = 'rgba(255,255,240,0.15)';
+    ctx.fillRect(0, 0, BASE_W, 30);
+    for (let lx = 50; lx < BASE_W; lx += 200) {
+      ctx.fillStyle = '#f8f8f0';
+      ctx.fillRect(lx, 10, 100, 6);
+      ctx.strokeStyle = '#ccc';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(lx, 10, 100, 6);
+    }
+  }
+}
+
+function drawPlatforms() {
+  const cx = game.cameraX;
+  const lvl = game.level;
+  
+  for (const plat of lvl.platforms) {
+    const sx = plat.x - cx;
+    if (sx > BASE_W + 40 || sx + plat.w < -40) continue;
+    
+    if (plat.type === 'ground') {
+      const floorColor = lvl.bg.floorColor;
+      Draw.paperRect(sx, plat.y, plat.w, plat.h, floorColor);
+      // Ground texture
+      ctx.fillStyle = 'rgba(0,0,0,0.05)';
+      ctx.fillRect(sx, plat.y, plat.w, 3);
+    }
+    else if (plat.type === 'furniture') {
+      Draw.paperRect(sx, plat.y, plat.w, plat.h, '#d4a574', '#8B5E3C', 2);
+      // Doodle label
+      ctx.fillStyle = 'rgba(0,0,0,0.15)';
+      ctx.font = '9px Patrick Hand';
+      ctx.fillText(plat.label || '', sx + 4, plat.y + 14);
+    }
+    else if (plat.type === 'nature') {
+      const c = plat.label === 'lily' ? '#66aa66' : '#8a7a6a';
+      Draw.paperRect(sx, plat.y, plat.w, plat.h, c, '#5a4a3a', 2);
+    }
+    else if (plat.type === 'clinic') {
+      Draw.paperRect(sx, plat.y, plat.w, plat.h, '#e0e8f0', '#8899aa', 2);
+      ctx.fillStyle = 'rgba(0,0,0,0.1)';
+      ctx.font = '8px Patrick Hand';
+      ctx.fillText(plat.label || '', sx + 3, plat.y + 13);
+    }
+    else if (plat.type === 'lever_platform') {
+      Draw.paperRect(sx, plat.y, plat.w, plat.h, '#cc8844', '#663322', 2);
+      // Arrow pointing to lever
+      ctx.fillStyle = '#cc3333';
+      ctx.font = 'bold 14px Gaegu';
+      ctx.fillText('⬆', sx + plat.w/2 - 6, plat.y - 5);
+    }
+    else if (plat.type === 'secret') {
+      // Pass-through platform - dashed ghostly appearance
+      ctx.save();
+      ctx.globalAlpha = 0.45;
+      ctx.setLineDash([4, 4]);
+      ctx.strokeStyle = '#9988aa';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(sx, plat.y, plat.w, plat.h);
+      ctx.fillStyle = 'rgba(180,160,200,0.25)';
+      ctx.fillRect(sx, plat.y, plat.w, plat.h);
+      ctx.setLineDash([]);
+      ctx.globalAlpha = 1;
+      ctx.restore();
+    }
+  }
+}
+
+function render() {
+  ctx.clearRect(0, 0, BASE_W, BASE_H);
+  
+  if (game.state === 'title') {
+    drawTitleScreen();
+    return;
+  }
+  
+  if (game.state === 'gameover') {
+    drawGameOver();
+    return;
+  }
+  
+  if (game.state === 'victory') {
+    drawVictory();
+    return;
+  }
+  
+  // Draw game world
+  drawBackground();
+  drawPlatforms();
+  
+  const cx = game.cameraX;
+  const p = game.player;
+  const lvl = game.level;
+  
+  // Lava zones
+  if (lvl.lavaZones) {
+    for (const lz of lvl.lavaZones) {
+      Draw.lava(lz.x - cx, lz.y, lz.w, lz.h, game.frame);
+    }
+  }
+  
+  // Lever
+  if (lvl.leverPos) {
+    Draw.lever(lvl.leverPos.x - cx, lvl.leverPos.y, lvl.leverPos.w, lvl.leverPos.h, game.leverPulled);
+  }
+  
+  // Items
+  for (const item of game.items) {
+    if (item.collected) continue;
+    const sx = item.x - cx;
+    if (sx > BASE_W + 30 || sx < -30) continue;
+    
+    switch (item.type) {
+      case 'kibble': Draw.kibble(sx, item.y, 20, 20, game.frame); break;
+      case 'bone': Draw.bone(sx, item.y, 20, 20, game.frame); break;
+      case 'ball': Draw.tennisBall(sx, item.y, 20, 20, game.frame); break;
+      case 'treat': Draw.treat(sx, item.y, 20, 20, game.frame); break;
+      case 'hydrant': Draw.hydrant(sx, item.y, 20, 28, game.frame); break;
+    }
+  }
+  
+  // Enemies
+  for (const e of game.enemies) {
+    const sx = e.x - cx;
+    if (sx > BASE_W + 40 || sx < -40) continue;
+    const drawFn = game.levelNum === 2 ? 'lawnmower' : game.levelNum === 3 ? 'rabbit' : 'vacuum';
+    if (e.alive) {
+      Draw[drawFn](sx, e.y, 32, 24, e.type, e.frame, e.hp);
+    } else if (e.deathTimer > 0) {
+      ctx.save();
+      ctx.globalAlpha = e.deathTimer / 20;
+      ctx.translate(sx + 16, e.y + 12);
+      ctx.rotate(e.deathTimer * 0.2);
+      ctx.translate(-sx - 16, -e.y - 12);
+      Draw[drawFn](sx, e.y, 32, 24, e.type, e.frame, 0);
+      ctx.restore();
+    }
+  }
+  
+  // Boss
+  if (lvl.boss && game.bossActive && !game.bossDefeated) {
+    const b = lvl.boss;
+    Draw.boss(b.x - cx, b.y, b.w, b.h, b.type, game.frame, b.hp, b.maxHp);
+  }
+  
+  // Player
+  if (!p.dead) {
+    ctx.save();
+    if (game.invincibleTimer > 0 && game.invincibleTimer % 4 < 2) {
+      ctx.globalAlpha = 0.4;
+    }
+    Draw.drawChar(p.x - cx, p.y, p.w, p.h, p.facing, p.frame, p.powerup);
+    ctx.restore();
+  }
+  
+  // Projectiles
+  for (const proj of game.projectiles) {
+    if (proj.type === 'ball') {
+      Draw.ballProjectile(proj.x - cx, proj.y);
+    } else if (proj.type === 'syringe') {
+      Draw.syringe(proj.x - cx, proj.y, Math.atan2(proj.vy, proj.vx));
+    } else if (proj.type === 'acorn') {
+      // Acorn projectile
+      ctx.save();
+      ctx.translate(proj.x - cx, proj.y);
+      ctx.rotate(game.frame * 0.3);
+      ctx.fillStyle = '#885522';
+      ctx.beginPath();
+      ctx.arc(0, 0, 5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#2a1a0a';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      ctx.fillStyle = '#aa8855';
+      ctx.fillRect(-4, -7, 8, 4);
+      ctx.restore();
+    }
+  }
+  
+  // Particles
+  for (const pt of game.particles) {
+    Draw.particle(pt.x - cx, pt.y, pt.size, pt.color, pt.life / pt.maxLife);
+  }
+  
+  // Floating text
+  ctx.font = 'bold 16px Gaegu';
+  for (const ft of game.floatingTexts) {
+    ctx.save();
+    ctx.globalAlpha = ft.life / 40;
+    ctx.fillStyle = ft.color;
+    ctx.strokeStyle = '#fff';
+    ctx.lineWidth = 3;
+    ctx.strokeText(ft.text, ft.x - cx, ft.y);
+    ctx.fillText(ft.text, ft.x - cx, ft.y);
+    ctx.restore();
+  }
+  
+  // UI hint for boss
+  if (game.bossActive && !game.bossDefeated && lvl.boss && lvl.boss.type === 'vet' && !game.leverPulled) {
+    ctx.save();
+    ctx.fillStyle = 'rgba(0,0,0,0.6)';
+    ctx.fillRect(BASE_W/2 - 120, 60, 240, 28);
+    ctx.fillStyle = '#fff';
+    ctx.font = '16px Patrick Hand';
+    ctx.textAlign = 'center';
+    ctx.fillText('Find the lever to defeat the Vet! →', BASE_W/2, 80);
+    ctx.textAlign = 'left';
+    ctx.restore();
+  }
+  
+  // Boss defeated exit hint
+  if (game.bossDefeated) {
+    ctx.save();
+    ctx.fillStyle = 'rgba(0,0,0,0.6)';
+    ctx.fillRect(BASE_W/2 - 80, 60, 160, 28);
+    ctx.fillStyle = '#44ff44';
+    ctx.font = '16px Patrick Hand';
+    ctx.textAlign = 'center';
+    ctx.fillText('Boss defeated! Go right →', BASE_W/2, 80);
+    ctx.textAlign = 'left';
+    ctx.restore();
+  }
+  
+  // Transition overlay
+  if (game.state === 'transition') {
+    const alpha = game.transitionTimer > 90 ? (120 - game.transitionTimer) / 30 :
+                  game.transitionTimer < 30 ? game.transitionTimer / 30 : 1;
+    ctx.save();
+    ctx.globalAlpha = alpha * 0.85;
+    ctx.fillStyle = '#f5e6c8';
+    ctx.fillRect(0, 0, BASE_W, BASE_H);
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = '#2a1a0a';
+    ctx.font = 'bold 48px Gaegu';
+    ctx.textAlign = 'center';
+    ctx.fillText(game.transitionText, BASE_W/2, BASE_H/2 - 20);
+    ctx.font = '24px Patrick Hand';
+    ctx.fillText('Level ' + game.levelNum + ' of 3', BASE_W/2, BASE_H/2 + 20);
+    ctx.textAlign = 'left';
+    ctx.restore();
+  }
+  
+  // Update UI
+  const heartsStr = '♥'.repeat(Math.max(0, game.lives)) + '♡'.repeat(Math.max(0, 3 - game.lives));
+  document.getElementById('uiLives').textContent = game.lives > 3 ? '♥×' + game.lives : heartsStr;
+  document.getElementById('uiLevel').textContent = (game.strayMode ? '🐕 ' : '') + (game.level ? game.level.name : '');
+  document.getElementById('uiScore').textContent = 'Score: ' + game.score;
+}
+
+function drawTitleScreen() {
+  ctx.fillStyle = '#f5e6c8';
+  ctx.fillRect(0, 0, BASE_W, BASE_H);
+  
+  // Notebook lines
+  ctx.strokeStyle = 'rgba(0,0,200,0.08)'; ctx.lineWidth = 1;
+  for (let y = 40; y < BASE_H; y += 28) {
+    ctx.beginPath(); ctx.moveTo(30, y); ctx.lineTo(BASE_W - 30, y); ctx.stroke();
+  }
+  ctx.strokeStyle = 'rgba(255,0,0,0.15)'; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(70, 0); ctx.lineTo(70, BASE_H); ctx.stroke();
+  
+  // Title
+  ctx.fillStyle = '#2a1a0a';
+  ctx.font = 'bold 48px Gaegu';
+  ctx.textAlign = 'center';
+  ctx.fillText('This Game Has Fleas', BASE_W/2, 100);
+  
+  ctx.font = '20px Patrick Hand';
+  ctx.fillStyle = '#888';
+  ctx.fillText('Notes from the field... of fleas.', BASE_W/2, 130);
+  
+  // Dog doodle
+  Draw.drawChar(BASE_W/2 - 20, 150, 40, 50, 1, game.frame, null);
+  
+  // Controls
+  ctx.fillStyle = '#2a1a0a';
+  ctx.font = '17px Patrick Hand';
+  ctx.fillText('← → move  |  ↑ / SPACE jump  |  X/Z bark', BASE_W/2, 225);
+  ctx.fillText('Stomp enemies! Collect bones, balls & treats!', BASE_W/2, 248);
+  
+  // Menu options
+  if (!game.titleSelection) game.titleSelection = 0;
+  const menuY = 290;
+  const options = ['Start Game', 'Stray Mode (Hard)', 'Character: ' + (CHARACTERS[game.selectedChar] || {name:'Waffles'}).name];
+  options.forEach((opt, i) => {
+    const selected = game.titleSelection === i;
+    ctx.font = selected ? 'bold 26px Gaegu' : '22px Gaegu';
+    ctx.fillStyle = selected ? (Math.sin(game.frame * 0.1) > 0 ? '#cc4444' : '#2a1a0a') : '#888';
+    if (i === 1) ctx.fillStyle = selected ? ctx.fillStyle : '#aaa';
+    ctx.fillText((selected ? '► ' : '  ') + opt, BASE_W/2, menuY + i * 36);
+  });
+  
+  // Achievements hint
+  ctx.font = '14px Patrick Hand';
+  ctx.fillStyle = '#aaa';
+  const unlockCount = achievements.unlocked.length;
+  ctx.fillText('Characters unlocked: ' + unlockCount + '/4  |  ↑↓ to select  |  SPACE to confirm', BASE_W/2, menuY + 135);
+  
+  // Achievement hints
+  if (unlockCount < 4) {
+    ctx.fillStyle = '#bbb';
+    ctx.font = '13px Patrick Hand';
+    if (!achievements.unlocked.includes('glub')) ctx.fillText('🐟 Beat the House Cat flawlessly to unlock Glub', BASE_W/2, menuY + 158);
+    else if (!achievements.unlocked.includes('benny')) ctx.fillText('🐹 Find all 3 Golden Hydrants to unlock Benny', BASE_W/2, menuY + 158);
+    else if (!achievements.unlocked.includes('jones')) ctx.fillText('🐱 Complete Stray Mode to unlock Jones', BASE_W/2, menuY + 158);
+  }
+  
+  // TPHF flea doodle
+  ctx.fillStyle = '#333';
+  const fleaX = BASE_W/2 + 50 + Math.sin(game.frame * 0.05) * 30;
+  const fleaY = 155 + Math.abs(Math.sin(game.frame * 0.12)) * -15;
+  ctx.beginPath(); ctx.arc(fleaX, fleaY, 3, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.moveTo(fleaX-2, fleaY+3); ctx.lineTo(fleaX-5, fleaY+7); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(fleaX+2, fleaY+3); ctx.lineTo(fleaX+5, fleaY+7); ctx.stroke();
+  
+  ctx.textAlign = 'left';
+  game.frame++;
+}
+
+function drawGameOver() {
+  ctx.fillStyle = '#2a1a0a';
+  ctx.fillRect(0, 0, BASE_W, BASE_H);
+  
+  // Torn paper effect
+  ctx.fillStyle = '#f5e6c8';
+  ctx.beginPath();
+  ctx.moveTo(100, 80);
+  for (let x = 100; x < BASE_W - 100; x += 10) {
+    ctx.lineTo(x, 80 + Math.random() * 8);
+  }
+  ctx.lineTo(BASE_W - 100, BASE_H - 80);
+  for (let x = BASE_W - 100; x > 100; x -= 10) {
+    ctx.lineTo(x, BASE_H - 80 + Math.random() * 8);
+  }
+  ctx.closePath();
+  ctx.fill();
+  
+  ctx.fillStyle = '#cc3333';
+  ctx.font = 'bold 56px Gaegu';
+  ctx.textAlign = 'center';
+  ctx.fillText('Game Over', BASE_W/2, 200);
+  
+  ctx.fillStyle = '#2a1a0a';
+  ctx.font = '28px Patrick Hand';
+  ctx.fillText('Score: ' + game.score, BASE_W/2, 260);
+  ctx.fillText('Reached: ' + (game.level ? game.level.name : ''), BASE_W/2, 300);
+  
+  // Hidden bones collected
+  const bonesFound = game.hiddenBones.filter(b => b).length;
+  if (bonesFound > 0) {
+    ctx.fillStyle = '#FFD700';
+    ctx.fillText('Golden Hydrants: ' + bonesFound + '/3', BASE_W/2, 340);
+  }
+  
+  ctx.fillStyle = Math.sin(game.frame * 0.08) > 0 ? '#cc4444' : '#666';
+  ctx.font = '22px Patrick Hand';
+  ctx.fillText('Press SPACE to return to title', BASE_W/2, 400);
+  
+  ctx.textAlign = 'left';
+  game.frame++;
+}
+
+function drawVictory() {
+  ctx.fillStyle = '#fff8e0';
+  ctx.fillRect(0, 0, BASE_W, BASE_H);
+  
+  for (let i = 0; i < 30; i++) {
+    const cx2 = (game.frame * 2 + i * 97) % BASE_W;
+    const cy2 = (game.frame * 1.5 + i * 73) % BASE_H;
+    const cols = ['#ff4444','#44aa44','#4444ff','#ffaa00','#ff44ff','#44dddd'];
+    ctx.fillStyle = cols[i % cols.length];
+    ctx.save(); ctx.translate(cx2, cy2); ctx.rotate(game.frame * 0.05 + i);
+    ctx.fillRect(-4, -2, 8, 4); ctx.restore();
+  }
+  
+  ctx.fillStyle = '#2a1a0a';
+  ctx.font = 'bold 48px Gaegu';
+  ctx.textAlign = 'center';
+  ctx.fillText(game.strayMode ? 'STRAY NO MORE!' : 'FLEA-DOM!', BASE_W/2, 100);
+  
+  ctx.font = '24px Patrick Hand';
+  ctx.fillText(game.strayMode ? 'The stray survived the streets AND the vet!' : 'No more fleas! No more vet!', BASE_W/2, 140);
+  
+  Draw.drawChar(BASE_W/2 - 20, 160, 40, 50, 1, game.frame, 'bone');
+  
+  ctx.fillStyle = '#2a1a0a';
+  ctx.font = '22px Patrick Hand';
+  ctx.fillText('Final Score: ' + game.score, BASE_W/2, 260);
+  
+  const bonesFound = game.hiddenBones.filter(b => b).length;
+  ctx.fillText('Golden Hydrants: ' + bonesFound + '/3', BASE_W/2, 290);
+  ctx.fillText('Characters: ' + achievements.unlocked.length + '/4', BASE_W/2, 320);
+  
+  if (bonesFound === 3) {
+    ctx.fillStyle = '#FFD700'; ctx.font = 'bold 24px Gaegu';
+    ctx.fillText('★ ALL SECRETS FOUND! ★', BASE_W/2, 355);
+  }
+  
+  // Unlock notification
+  if (game.showingUnlock && game.unlockTimer > 0) {
+    ctx.fillStyle = '#cc33ff'; ctx.font = 'bold 22px Gaegu';
+    ctx.fillText('🎉 UNLOCKED: ' + game.showingUnlock + '! 🎉', BASE_W/2, 390);
+  }
+  
+  if (!game.strayMode) {
+    ctx.fillStyle = '#cc8844'; ctx.font = '18px Patrick Hand';
+    ctx.fillText('Think you\'re tough? Try Stray Mode from the title screen.', BASE_W/2, 425);
+  }
+  
+  ctx.fillStyle = Math.sin(game.frame * 0.08) > 0 ? '#44aa44' : '#2a1a0a';
+  ctx.font = '22px Patrick Hand';
+  ctx.fillText('Press SPACE to return to title', BASE_W/2, 465);
+  
+  ctx.textAlign = 'left';
+  game.frame++;
+}
+
+// ============================================================
+// GAME LOOP
+// ============================================================
+function gameLoop() {
+  update();
+  render();
+  requestAnimationFrame(gameLoop);
+}
+
+gameLoop();
+</script>
+</body>
+</html>
